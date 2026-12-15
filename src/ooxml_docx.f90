@@ -1,0 +1,1233 @@
+module ooxml_docx
+    !! Word documents (WordprocessingML) as a tree of blocks: paragraphs of
+    !! runs and tables of cells, each run and paragraph with its effective
+    !! properties after document defaults, styles, numbering and direct
+    !! formatting, and with its element in the part's XML as an anchor for
+    !! edits. Tracked insertions show and deletions do not, as Word shows the
+    !! final document.
+    use iso_fortran_env, only: int8, int64
+    use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, builder_t, str_map_t, utf8_encode, &
+        utf8_next, read_file
+    use ooxml_xml, only: xml_doc_t, xml_parse, xml_child, xml_next, xml_attr, xml_local, xml_is, &
+        xml_content, xml_ns_number, xml_has_attr, XML_ELEMENT
+    use ooxml_package, only: package_t, package_open, package_part, package_rels, package_main, rel_t, &
+        REL_STYLES, REL_NUMBERING, REL_THEME, REL_HEADER, REL_FOOTER, REL_HYPERLINK, REL_IMAGE
+    use ooxml_props, only: rprops_t, pprops_t, merge_r, merge_p, read_rprops, read_pprops, &
+        UNSET, twips, hex_color, on_off
+    implicit none
+    private
+
+    character(*), parameter :: NS_W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    character(*), parameter :: NS_W_STRICT = "http://purl.oclc.org/ooxml/wordprocessingml/main"
+    character(*), parameter :: NS_MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+
+    integer, parameter, public :: RUN_TEXT = 1, RUN_TAB = 2, RUN_BREAK = 3, RUN_PAGE_BREAK = 4, &
+        RUN_IMAGE = 5
+    integer, parameter, public :: BLOCK_PARA = 1, BLOCK_TABLE = 2
+    integer, parameter, public :: VMERGE_NONE = 0, VMERGE_RESTART = 1, VMERGE_CONTINUE = 2
+
+    type, public :: run_t
+        integer :: kind = RUN_TEXT
+        character(len=:), allocatable :: text
+        type(rprops_t) :: rp
+        ! Anchor: the part (1 the main document) and its w:r element.
+        integer :: part = 1, node = 0
+        ! Images: part name and extent in EMU (914400 per inch).
+        character(len=:), allocatable :: image, link
+        integer(int64) :: cx = 0, cy = 0
+        logical :: floating = .false.
+    end type run_t
+
+    type, public :: para_t
+        type(pprops_t) :: pp
+        type(rprops_t) :: mark          ! properties of the paragraph's text before runs
+        integer :: first_run = 1, n_runs = 0, part = 1, node = 0
+        integer :: level = -1           ! outline level 0..8, -1 body text
+        character(len=:), allocatable :: label  ! list number or bullet
+        type(rprops_t) :: label_rp
+        integer :: label_indent = 0     ! twips from the left indent to the text
+    end type para_t
+
+    type, public :: cell_t
+        integer :: width = 0, span = 1, vmerge = VMERGE_NONE, fill = -1, node = 0
+        integer, allocatable :: blocks(:)
+    end type cell_t
+
+    type, public :: row_t
+        type(cell_t), allocatable :: cells(:)
+        integer :: height = 0, node = 0
+        logical :: exact = .false., header = .false.
+    end type row_t
+
+    type, public :: table_t
+        integer, allocatable :: grid(:)
+        type(row_t), allocatable :: rows(:)
+        logical :: borders = .false.
+        integer :: indent = 0, node = 0, part = 1, align = 0
+    end type table_t
+
+    type, public :: block_t
+        integer :: kind = BLOCK_PARA, index = 0
+    end type block_t
+
+    type, public :: section_t
+        integer :: page_w = 11906, page_h = 16838
+        integer :: top = 1440, bottom = 1440, left = 1440, right = 1440
+        integer :: header = 708, footer = 708
+        integer :: last_block = 0      ! last body block of the section
+        integer, allocatable :: header_blocks(:), footer_blocks(:)
+        character(len=:), allocatable :: header_part, footer_part
+    end type section_t
+
+    type, public :: part_t
+        character(len=:), allocatable :: name
+        type(xml_doc_t) :: xml
+        type(rel_t), allocatable :: rels(:)
+    end type part_t
+
+    type :: style_t
+        character(len=64) :: id = "", based_on = "", kind = ""
+        character(len=128) :: name = ""
+        type(rprops_t) :: rp
+        type(pprops_t) :: pp
+        integer :: borders = UNSET
+        logical :: default = .false.
+    end type style_t
+
+    type :: level_t
+        character(len=16) :: fmt = "decimal"
+        character(len=:), allocatable :: text
+        integer :: start = 1
+        type(pprops_t) :: pp
+        type(rprops_t) :: rp
+    end type level_t
+
+    type :: abstract_t
+        integer :: id = -1
+        type(level_t) :: lvl(0:8)
+    end type abstract_t
+
+    type :: num_t
+        integer :: id = -1, abstract = -1
+        integer :: start_override(0:8) = UNSET
+        integer :: counter(0:8) = 0
+        logical :: started(0:8) = .false.
+    end type num_t
+
+    type, public :: docx_t
+        type(package_t) :: pkg
+        type(part_t), allocatable :: parts(:)
+        integer :: n_parts = 0
+        type(run_t), allocatable :: runs(:)
+        type(para_t), allocatable :: paras(:)
+        type(table_t), allocatable :: tables(:)
+        type(block_t), allocatable :: blocks(:)
+        integer :: n_runs = 0, n_paras = 0, n_tables = 0, n_blocks = 0
+        integer, allocatable :: body(:)
+        type(section_t), allocatable :: sections(:)
+        type(rprops_t) :: default_rp
+        type(pprops_t) :: default_pp
+        type(style_t), allocatable :: styles(:)
+        type(str_map_t) :: style_index
+        type(abstract_t), allocatable :: abstracts(:)
+        type(num_t), allocatable :: nums(:)
+        character(len=64) :: major_font = "", minor_font = ""
+        integer :: w = 0, mc = 0, footnote_count = 0
+    end type docx_t
+
+    public :: docx_open, docx_open_file, docx_para_text, docx_body_paras, docx_font
+
+contains
+
+    subroutine docx_open_file(path, d, st)
+        !! The Word document in file `path`.
+        character(*), intent(in) :: path
+        type(docx_t), intent(out) :: d
+        type(status_t), intent(out) :: st
+        integer(int8), allocatable :: bytes(:)
+        call read_file(path, bytes, st)
+        if (.not. st%ok()) return
+        call docx_open(bytes, d, st)
+    end subroutine docx_open_file
+
+    subroutine docx_open(bytes, d, st)
+        !! The Word document held in `bytes`; the package stays open in `d%pkg`
+        !! so that edits can save it with untouched parts copied.
+        integer(int8), intent(in) :: bytes(:)
+        type(docx_t), intent(out) :: d
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: main
+        integer :: body, k
+        call package_open(bytes, d%pkg, st)
+        if (.not. st%ok()) return
+        allocate (d%parts(4), d%runs(256), d%paras(64), d%tables(8), d%blocks(64))
+        allocate (d%styles(0), d%abstracts(0), d%nums(0), d%sections(0))
+        call package_main(d%pkg, main, st)
+        if (.not. st%ok()) return
+        call add_part(d, main, st)
+        if (.not. st%ok()) return
+        d%w = xml_ns_number(d%parts(1)%xml, NS_W)
+        if (d%w == 0) d%w = xml_ns_number(d%parts(1)%xml, NS_W_STRICT)
+        d%mc = xml_ns_number(d%parts(1)%xml, NS_MC)
+        if (d%w == 0) then
+            st = status_fail(STD_ERR_FORMAT, main // " is not a WordprocessingML document")
+            return
+        end if
+        call load_theme(d)
+        call load_styles(d)
+        call load_numbering(d)
+        body = xml_child(d%parts(1)%xml, d%parts(1)%xml%root, d%w, "body")
+        if (body == 0) then
+            st = status_fail(STD_ERR_FORMAT, "the document has no body")
+            return
+        end if
+        allocate (d%body(0))
+        call parse_blocks(d, 1, body, d%body, rprops_t(), pprops_t())
+        if (size(d%sections) == 0) then
+            call add_section(d, 1, 0)
+        end if
+        d%sections(size(d%sections))%last_block = size(d%body)
+        do k = 1, size(d%sections)
+            call load_header_footer(d, k)
+        end do
+    end subroutine docx_open
+
+    ! --- parts, theme, styles, numbering -------------------------------------
+
+    subroutine add_part(d, name, st)
+        type(docx_t), intent(inout) :: d
+        character(*), intent(in) :: name
+        type(status_t), intent(out) :: st
+        type(part_t), allocatable :: grown(:)
+        character(len=:), allocatable :: text
+        type(status_t) :: rst
+        if (d%n_parts == size(d%parts)) then
+            allocate (grown(2 * d%n_parts))
+            grown(1:d%n_parts) = d%parts(1:d%n_parts)
+            call move_alloc(grown, d%parts)
+        end if
+        call package_part(d%pkg, name, text, st)
+        if (.not. st%ok()) return
+        d%n_parts = d%n_parts + 1
+        associate (p => d%parts(d%n_parts))
+            p%name = name
+            call xml_parse(text, p%xml, st)
+            call package_rels(d%pkg, name, p%rels, rst)
+        end associate
+    end subroutine add_part
+
+    function rel_target(d, part, id, rtype) result(target)
+        !! Target of relationship `id` of a part, or of the first one of type `rtype`.
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: part
+        character(*), intent(in) :: id
+        character(*), intent(in), optional :: rtype
+        character(len=:), allocatable :: target
+        integer :: k
+        target = ""
+        do k = 1, size(d%parts(part)%rels)
+            associate (r => d%parts(part)%rels(k))
+                if (present(rtype)) then
+                    if (r%type == rtype) then
+                        target = r%target
+                        return
+                    end if
+                else if (r%id == id) then
+                    target = r%target
+                    return
+                end if
+            end associate
+        end do
+    end function rel_target
+
+    subroutine load_theme(d)
+        !! Major and minor Latin fonts of the theme, for `asciiTheme` fonts.
+        type(docx_t), intent(inout) :: d
+        type(xml_doc_t) :: x
+        character(len=:), allocatable :: name, text
+        type(status_t) :: st
+        integer :: k
+        name = rel_target(d, 1, "", REL_THEME)
+        if (len(name) == 0) return
+        call package_part(d%pkg, name, text, st)
+        if (.not. st%ok()) return
+        call xml_parse(text, x, st)
+        if (.not. st%ok()) return
+        do k = 1, x%n
+            if (x%nodes(k)%kind /= XML_ELEMENT) cycle
+            if (xml_local(x, k) /= "latin") cycle
+            if (x%nodes(k)%parent == 0) cycle
+            select case (xml_local(x, x%nodes(k)%parent))
+            case ("majorFont")
+                d%major_font = xml_attr(x, k, "typeface")
+            case ("minorFont")
+                d%minor_font = xml_attr(x, k, "typeface")
+            end select
+        end do
+    end subroutine load_theme
+
+    subroutine load_styles(d)
+        type(docx_t), intent(inout) :: d
+        type(xml_doc_t) :: x
+        character(len=:), allocatable :: name, text
+        type(status_t) :: st
+        type(style_t), allocatable :: all(:)
+        integer :: c, w, n, dd, e, tblpr
+        name = rel_target(d, 1, "", REL_STYLES)
+        if (len(name) == 0) return
+        call package_part(d%pkg, name, text, st)
+        if (.not. st%ok()) return
+        call xml_parse(text, x, st)
+        if (.not. st%ok()) return
+        w = xml_ns_number(x, NS_W)
+        if (w == 0) w = xml_ns_number(x, NS_W_STRICT)
+        dd = xml_child(x, x%root, w, "docDefaults")
+        if (dd > 0) then
+            e = xml_child(x, xml_child(x, dd, w, "rPrDefault"), w, "rPr")
+            d%default_rp = read_rprops(x, e, w)
+            e = xml_child(x, xml_child(x, dd, w, "pPrDefault"), w, "pPr")
+            d%default_pp = read_pprops(x, e, w)
+        end if
+        allocate (all(x%n))
+        n = 0
+        c = x%nodes(x%root)%first
+        do while (c > 0)
+            if (xml_is(x, c, w, "style")) then
+                n = n + 1
+                all(n)%id = xml_attr(x, c, "styleId")
+                all(n)%kind = xml_attr(x, c, "type")
+                all(n)%default = xml_attr(x, c, "default") == "1" .or. &
+                    xml_attr(x, c, "default") == "true"
+                e = xml_child(x, c, w, "name")
+                if (e > 0) all(n)%name = xml_attr(x, e, "val")
+                e = xml_child(x, c, w, "basedOn")
+                if (e > 0) all(n)%based_on = xml_attr(x, e, "val")
+                all(n)%rp = read_rprops(x, xml_child(x, c, w, "rPr"), w)
+                all(n)%pp = read_pprops(x, xml_child(x, c, w, "pPr"), w)
+                all(n)%pp%style = ""
+                all(n)%rp%style = ""
+                tblpr = xml_child(x, c, w, "tblPr")
+                if (tblpr > 0) all(n)%borders = borders_of(x, xml_child(x, tblpr, w, "tblBorders"))
+                call d%style_index%set(trim(all(n)%id), int(n, int64))
+            end if
+            c = xml_next(x, c)
+        end do
+        deallocate (d%styles)
+        allocate (d%styles(n))
+        d%styles = all(1:n)
+    end subroutine load_styles
+
+    integer function borders_of(x, b) result(v)
+        !! 1 if a `w:tblBorders` element draws any line, 0 if it draws none.
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: b
+        integer :: c
+        character(len=:), allocatable :: val
+        v = UNSET
+        if (b == 0) return
+        v = 0
+        c = x%nodes(b)%first
+        do while (c > 0)
+            if (x%nodes(c)%kind == XML_ELEMENT) then
+                val = xml_attr(x, c, "val", "nil")
+                if (val /= "nil" .and. val /= "none") v = 1
+            end if
+            c = x%nodes(c)%next
+        end do
+    end function borders_of
+
+    integer function style_of(d, id, kind) result(k)
+        !! Index of style `id`, or of the default style of `kind` when `id` is empty.
+        type(docx_t), intent(in) :: d
+        character(*), intent(in) :: id, kind
+        integer(int64) :: v
+        k = 0
+        if (len_trim(id) > 0) then
+            if (d%style_index%get(trim(id), v)) k = int(v)
+            return
+        end if
+        do k = 1, size(d%styles)
+            if (d%styles(k)%default .and. d%styles(k)%kind == kind) return
+        end do
+        k = 0
+    end function style_of
+
+    recursive subroutine style_chain(d, k, rp, pp, depth)
+        !! Properties of style k after its basedOn ancestors.
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: k, depth
+        type(rprops_t), intent(inout) :: rp
+        type(pprops_t), intent(inout) :: pp
+        integer :: base
+        if (k == 0 .or. depth > 16) return
+        base = style_of(d, d%styles(k)%based_on, d%styles(k)%kind)
+        if (len_trim(d%styles(k)%based_on) > 0 .and. base /= k) &
+            call style_chain(d, base, rp, pp, depth + 1)
+        rp = merge_r(rp, d%styles(k)%rp)
+        pp = merge_p(pp, d%styles(k)%pp)
+    end subroutine style_chain
+
+    subroutine load_numbering(d)
+        type(docx_t), intent(inout) :: d
+        type(xml_doc_t) :: x
+        character(len=:), allocatable :: name, text
+        type(status_t) :: st
+        integer :: c, w, na, nn, l, ilvl, e, o
+        name = rel_target(d, 1, "", REL_NUMBERING)
+        if (len(name) == 0) return
+        call package_part(d%pkg, name, text, st)
+        if (.not. st%ok()) return
+        call xml_parse(text, x, st)
+        if (.not. st%ok()) return
+        w = xml_ns_number(x, NS_W)
+        if (w == 0) w = xml_ns_number(x, NS_W_STRICT)
+        na = 0
+        nn = 0
+        c = x%nodes(x%root)%first
+        do while (c > 0)
+            if (xml_is(x, c, w, "abstractNum")) na = na + 1
+            if (xml_is(x, c, w, "num")) nn = nn + 1
+            c = xml_next(x, c)
+        end do
+        deallocate (d%abstracts, d%nums)
+        allocate (d%abstracts(na), d%nums(nn))
+        na = 0
+        nn = 0
+        c = x%nodes(x%root)%first
+        do while (c > 0)
+            if (xml_is(x, c, w, "abstractNum")) then
+                na = na + 1
+                d%abstracts(na)%id = twips(x, c, "abstractNumId")
+                do ilvl = 0, 8
+                    d%abstracts(na)%lvl(ilvl)%text = ""
+                end do
+                l = xml_child(x, c, w, "lvl")
+                do while (l > 0)
+                    if (xml_is(x, l, w, "lvl")) then
+                        ilvl = twips(x, l, "ilvl")
+                        if (ilvl >= 0 .and. ilvl <= 8) then
+                            associate (lv => d%abstracts(na)%lvl(ilvl))
+                                e = xml_child(x, l, w, "numFmt")
+                                if (e > 0) lv%fmt = xml_attr(x, e, "val")
+                                e = xml_child(x, l, w, "lvlText")
+                                if (e > 0) lv%text = xml_attr(x, e, "val")
+                                e = twips(x, xml_child(x, l, w, "start"), "val")
+                                if (e /= UNSET) lv%start = e
+                                lv%pp = read_pprops(x, xml_child(x, l, w, "pPr"), w)
+                                lv%rp = read_rprops(x, xml_child(x, l, w, "rPr"), w)
+                            end associate
+                        end if
+                    end if
+                    l = xml_next(x, l)
+                end do
+            else if (xml_is(x, c, w, "num")) then
+                nn = nn + 1
+                d%nums(nn)%id = twips(x, c, "numId")
+                d%nums(nn)%abstract = twips(x, xml_child(x, c, w, "abstractNumId"), "val")
+                o = xml_child(x, c, w, "lvlOverride")
+                do while (o > 0)
+                    if (xml_is(x, o, w, "lvlOverride")) then
+                        ilvl = twips(x, o, "ilvl")
+                        e = twips(x, xml_child(x, o, w, "startOverride"), "val")
+                        if (ilvl >= 0 .and. ilvl <= 8) d%nums(nn)%start_override(ilvl) = e
+                    end if
+                    o = xml_next(x, o)
+                end do
+            end if
+            c = xml_next(x, c)
+        end do
+    end subroutine load_numbering
+
+    subroutine numbering_of(d, num_id, ilvl, num, abs)
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: num_id, ilvl
+        integer, intent(out) :: num, abs
+        integer :: k
+        num = 0
+        abs = 0
+        if (num_id == UNSET .or. num_id == 0 .or. ilvl < 0 .or. ilvl > 8) return
+        do k = 1, size(d%nums)
+            if (d%nums(k)%id == num_id) num = k
+        end do
+        if (num == 0) return
+        do k = 1, size(d%abstracts)
+            if (d%abstracts(k)%id == d%nums(num)%abstract) abs = k
+        end do
+        if (abs == 0) num = 0
+    end subroutine numbering_of
+
+    function list_label(d, num, abs, ilvl) result(label)
+        !! Advances the counters of list `num` at level `ilvl` and gives its label.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: num, abs, ilvl
+        character(len=:), allocatable :: label, pattern
+        type(builder_t) :: b
+        integer :: k, j, lv
+        associate (n => d%nums(num), a => d%abstracts(abs))
+            do k = 0, 8
+                if (.not. n%started(k)) then
+                    n%counter(k) = a%lvl(k)%start - 1
+                    if (n%start_override(k) /= UNSET) n%counter(k) = n%start_override(k) - 1
+                end if
+            end do
+            n%counter(ilvl) = n%counter(ilvl) + 1
+            n%started(ilvl) = .true.
+            do k = ilvl + 1, 8
+                n%started(k) = .false.
+            end do
+            if (a%lvl(ilvl)%fmt == "bullet") then
+                label = bullet(a%lvl(ilvl)%text)
+                return
+            end if
+            if (a%lvl(ilvl)%fmt == "none") then
+                label = ""
+                return
+            end if
+            pattern = a%lvl(ilvl)%text
+            k = 1
+            do while (k <= len(pattern))
+                if (pattern(k:k) == '%' .and. k < len(pattern)) then
+                    j = index('123456789', pattern(k + 1:k + 1))
+                    if (j > 0) then
+                        lv = j - 1
+                        call b%add(format_number(n%counter(lv), a%lvl(lv)%fmt))
+                        k = k + 2
+                        cycle
+                    end if
+                end if
+                call b%add(pattern(k:k))
+                k = k + 1
+            end do
+            label = b%str()
+        end associate
+    end function list_label
+
+    function bullet(text) result(s)
+        !! Bullets of the Symbol and Wingdings private-use area as Unicode.
+        character(*), intent(in) :: text
+        character(len=:), allocatable :: s
+        integer :: k, cp
+        s = text
+        if (len(text) == 0) then
+            s = utf8_encode(8226)
+            return
+        end if
+        k = 1
+        call utf8_next(text, k, cp)
+        select case (cp)
+        case (61623, 61548)
+            s = utf8_encode(8226)
+        case (61607, 61550)
+            s = utf8_encode(9642)
+        case (61656)
+            s = utf8_encode(10146)
+        case (61692)
+            s = utf8_encode(10003)
+        case default
+            if (cp >= 61472 .and. cp <= 61695) s = utf8_encode(8226)
+        end select
+    end function bullet
+
+    function format_number(v, fmt) result(s)
+        integer, intent(in) :: v
+        character(*), intent(in) :: fmt
+        character(len=:), allocatable :: s
+        character(len=16) :: buf
+        select case (fmt)
+        case ("lowerLetter")
+            s = letters(v, 96)
+        case ("upperLetter")
+            s = letters(v, 64)
+        case ("lowerRoman")
+            s = roman(v, .true.)
+        case ("upperRoman")
+            s = roman(v, .false.)
+        case ("decimalZero")
+            write (buf, '(i2.2)') v
+            s = trim(buf)
+        case default
+            write (buf, '(i0)') v
+            s = trim(buf)
+        end select
+    end function format_number
+
+    function letters(v, base) result(s)
+        !! a..z, then aa..zz, as Word counts.
+        integer, intent(in) :: v, base
+        character(len=:), allocatable :: s
+        integer :: reps
+        s = ""
+        if (v < 1) return
+        reps = (v - 1) / 26 + 1
+        s = repeat(achar(base + mod(v - 1, 26) + 1), reps)
+    end function letters
+
+    function roman(v, lower) result(s)
+        integer, intent(in) :: v
+        logical, intent(in) :: lower
+        character(len=:), allocatable :: s
+        integer, parameter :: VAL(13) = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+        character(len=2), parameter :: SYM(13) = ["M ", "CM", "D ", "CD", "C ", "XC", "L ", "XL", &
+            "X ", "IX", "V ", "IV", "I "]
+        integer :: k, r, c
+        s = ""
+        r = v
+        do k = 1, 13
+            do while (r >= VAL(k))
+                s = s // trim(SYM(k))
+                r = r - VAL(k)
+            end do
+        end do
+        if (lower) then
+            do k = 1, len(s)
+                c = iachar(s(k:k))
+                s(k:k) = achar(c + 32)
+            end do
+        end if
+    end function roman
+
+    ! --- blocks -------------------------------------------------------------
+
+    recursive subroutine parse_blocks(d, part, container, list, base_rp, base_pp)
+        !! Paragraphs and tables among the children of `container`, appended to `list`.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: part, container
+        integer, allocatable, intent(inout) :: list(:)
+        type(rprops_t), intent(in) :: base_rp
+        type(pprops_t), intent(in) :: base_pp
+        integer :: c, e
+        c = d%parts(part)%xml%nodes(container)%first
+        do while (c > 0)
+            if (d%parts(part)%xml%nodes(c)%kind == XML_ELEMENT) then
+                associate (x => d%parts(part)%xml)
+                    if (xml_is(x, c, d%w, "p")) then
+                        call parse_paragraph(d, part, c, list, base_rp, base_pp)
+                    else if (xml_is(x, c, d%w, "tbl")) then
+                        call parse_table(d, part, c, list)
+                    else if (xml_is(x, c, d%w, "sdt")) then
+                        e = xml_child(x, c, d%w, "sdtContent")
+                        if (e > 0) call parse_blocks(d, part, e, list, base_rp, base_pp)
+                    else if (xml_is(x, c, d%w, "customXml") .or. xml_is(x, c, d%w, "ins")) then
+                        call parse_blocks(d, part, c, list, base_rp, base_pp)
+                    else if (xml_is(x, c, d%w, "sectPr") .and. part == 1 .and. &
+                        container == xml_child(x, x%root, d%w, "body")) then
+                        call add_section(d, part, c)
+                    end if
+                end associate
+            end if
+            c = d%parts(part)%xml%nodes(c)%next
+        end do
+    end subroutine parse_blocks
+
+    subroutine add_block(d, kind, index, list)
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: kind, index
+        integer, allocatable, intent(inout) :: list(:)
+        type(block_t), allocatable :: grown(:)
+        integer, allocatable :: l2(:)
+        if (d%n_blocks == size(d%blocks)) then
+            allocate (grown(2 * d%n_blocks))
+            grown(1:d%n_blocks) = d%blocks(1:d%n_blocks)
+            call move_alloc(grown, d%blocks)
+        end if
+        d%n_blocks = d%n_blocks + 1
+        d%blocks(d%n_blocks) = block_t(kind=kind, index=index)
+        allocate (l2(size(list) + 1))
+        l2(1:size(list)) = list
+        l2(size(list) + 1) = d%n_blocks
+        call move_alloc(l2, list)
+    end subroutine add_block
+
+    subroutine add_section(d, part, sect)
+        !! A section ending here, with the page of `w:sectPr` element `sect`.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: part, sect
+        type(section_t), allocatable :: grown(:)
+        type(section_t) :: s
+        integer :: e, n
+        if (sect > 0) then
+            associate (x => d%parts(part)%xml)
+                e = xml_child(x, sect, d%w, "pgSz")
+                if (twips(x, e, "w") /= UNSET) s%page_w = twips(x, e, "w")
+                if (twips(x, e, "h") /= UNSET) s%page_h = twips(x, e, "h")
+                e = xml_child(x, sect, d%w, "pgMar")
+                if (twips(x, e, "top") /= UNSET) s%top = abs(twips(x, e, "top"))
+                if (twips(x, e, "bottom") /= UNSET) s%bottom = abs(twips(x, e, "bottom"))
+                if (twips(x, e, "left") /= UNSET) s%left = twips(x, e, "left")
+                if (twips(x, e, "right") /= UNSET) s%right = twips(x, e, "right")
+                if (twips(x, e, "header") /= UNSET) s%header = twips(x, e, "header")
+                if (twips(x, e, "footer") /= UNSET) s%footer = twips(x, e, "footer")
+            end associate
+        end if
+        allocate (s%header_blocks(0), s%footer_blocks(0))
+        s%header_part = ""
+        s%footer_part = ""
+        s%last_block = 0
+        if (allocated(d%body)) s%last_block = size(d%body)
+        n = size(d%sections)
+        allocate (grown(n + 1))
+        grown(1:n) = d%sections
+        grown(n + 1) = s
+        call move_alloc(grown, d%sections)
+        call keep_sect(d, n + 1, part, sect)
+    end subroutine add_section
+
+    subroutine keep_sect(d, k, part, sect)
+        !! Header and footer references of a section, read once all styles are known.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: k, part, sect
+        integer :: c
+        character(len=:), allocatable :: kind, target
+        if (sect == 0 .or. part /= 1) return
+        c = d%parts(part)%xml%nodes(sect)%first
+        do while (c > 0)
+            associate (x => d%parts(part)%xml)
+                if (xml_is(x, c, d%w, "headerReference") .or. xml_is(x, c, d%w, "footerReference")) then
+                    kind = xml_attr(x, c, "type", "default")
+                    if (kind == "default") then
+                        target = rel_target(d, part, xml_attr(x, c, "id"))
+                        if (xml_local(x, c) == "headerReference") then
+                            d%sections(k)%header_part = target
+                        else
+                            d%sections(k)%footer_part = target
+                        end if
+                    end if
+                end if
+            end associate
+            c = d%parts(part)%xml%nodes(c)%next
+        end do
+    end subroutine keep_sect
+
+    subroutine load_header_footer(d, k)
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: k
+        type(status_t) :: st
+        integer :: j
+        if (len(d%sections(k)%header_part) > 0) then
+            call add_part(d, d%sections(k)%header_part, st)
+            if (st%ok()) then
+                j = d%n_parts
+                call parse_blocks(d, j, d%parts(j)%xml%root, d%sections(k)%header_blocks, &
+                    rprops_t(), pprops_t())
+            end if
+        end if
+        if (len(d%sections(k)%footer_part) > 0) then
+            call add_part(d, d%sections(k)%footer_part, st)
+            if (st%ok()) then
+                j = d%n_parts
+                call parse_blocks(d, j, d%parts(j)%xml%root, d%sections(k)%footer_blocks, &
+                    rprops_t(), pprops_t())
+            end if
+        end if
+    end subroutine load_header_footer
+
+    ! --- paragraphs and runs ------------------------------------------------
+
+    subroutine parse_paragraph(d, part, p, list, base_rp, base_pp)
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: part, p
+        integer, allocatable, intent(inout) :: list(:)
+        type(rprops_t), intent(in) :: base_rp
+        type(pprops_t), intent(in) :: base_pp
+        type(para_t), allocatable :: grown(:)
+        type(pprops_t) :: direct, styled
+        type(rprops_t) :: srp
+        integer :: ppr, k, num, abs, sect, field_depth, field_hidden
+        character(len=:), allocatable :: link
+        if (d%n_paras == size(d%paras)) then
+            allocate (grown(2 * d%n_paras))
+            grown(1:d%n_paras) = d%paras(1:d%n_paras)
+            call move_alloc(grown, d%paras)
+        end if
+        d%n_paras = d%n_paras + 1
+        k = d%n_paras
+        associate (x => d%parts(part)%xml)
+            ppr = xml_child(x, p, d%w, "pPr")
+            direct = read_pprops(x, ppr, d%w)
+            sect = xml_child(x, ppr, d%w, "sectPr")
+        end associate
+        srp = merge_r(d%default_rp, base_rp)
+        styled = merge_p(d%default_pp, base_pp)
+        call style_chain(d, style_of(d, direct%style, "paragraph"), srp, styled, 0)
+        d%paras(k) = para_t(part=part, node=p, first_run=d%n_runs + 1)
+        d%paras(k)%pp = merge_p(styled, direct)
+        d%paras(k)%pp%style = direct%style
+        d%paras(k)%mark = srp
+        d%paras(k)%label = ""
+        call numbering_of(d, d%paras(k)%pp%num_id, max(0, d%paras(k)%pp%ilvl), num, abs)
+        if (num > 0) then
+            associate (lv => d%abstracts(abs)%lvl(max(0, d%paras(k)%pp%ilvl)))
+                d%paras(k)%pp = merge_p(merge_p(styled, lv%pp), direct)
+                d%paras(k)%pp%style = direct%style
+                d%paras(k)%label = list_label(d, num, abs, max(0, d%paras(k)%pp%ilvl))
+                d%paras(k)%label_rp = merge_r(srp, lv%rp)
+                if (index(lv%rp%font, "Symbol") > 0 .or. index(lv%rp%font, "Wingdings") > 0) &
+                    d%paras(k)%label_rp%font = srp%font
+            end associate
+        end if
+        d%paras(k)%level = heading_level(d, d%paras(k)%pp)
+        link = ""
+        field_depth = 0
+        field_hidden = 0
+        call parse_inline(d, part, p, srp, link, field_depth, field_hidden)
+        d%paras(k)%n_runs = d%n_runs - d%paras(k)%first_run + 1
+        call add_block(d, BLOCK_PARA, k, list)
+        if (sect > 0 .and. part == 1) call add_section(d, part, sect)
+    end subroutine parse_paragraph
+
+    integer function heading_level(d, pp) result(level)
+        !! Outline level from the properties, else from a "heading N" style.
+        type(docx_t), intent(in) :: d
+        type(pprops_t), intent(in) :: pp
+        integer :: s, ios, n
+        character(len=128) :: name
+        level = -1
+        if (pp%outline /= UNSET .and. pp%outline >= 0 .and. pp%outline <= 8) then
+            level = pp%outline
+            return
+        end if
+        s = style_of(d, pp%style, "paragraph")
+        if (s == 0) return
+        name = d%styles(s)%name
+        if (name(1:8) == "heading " .or. name(1:8) == "Heading ") then
+            read (name(9:), *, iostat=ios) n
+            if (ios == 0 .and. n >= 1 .and. n <= 9) level = n - 1
+        else if (name == "Title" .or. name == "title") then
+            level = 0
+        end if
+    end function heading_level
+
+    recursive subroutine parse_inline(d, part, node, base, link, field_depth, field_hidden)
+        !! Runs among the descendants of a paragraph, through hyperlinks,
+        !! insertions, fields and content controls.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: part, node
+        type(rprops_t), intent(in) :: base
+        character(*), intent(in) :: link
+        integer, intent(inout) :: field_depth, field_hidden
+        integer :: c, e
+        character(len=:), allocatable :: here
+        c = d%parts(part)%xml%nodes(node)%first
+        do while (c > 0)
+            if (d%parts(part)%xml%nodes(c)%kind == XML_ELEMENT) then
+                associate (x => d%parts(part)%xml)
+                    if (xml_is(x, c, d%w, "r")) then
+                        call parse_run(d, part, c, base, link, field_depth, field_hidden)
+                    else if (xml_is(x, c, d%w, "hyperlink")) then
+                        here = rel_target(d, part, xml_attr(x, c, "id"))
+                        if (len(here) == 0) here = "#" // xml_attr(x, c, "anchor")
+                        call parse_inline(d, part, c, base, here, field_depth, field_hidden)
+                    else if (xml_is(x, c, d%w, "sdt")) then
+                        e = xml_child(x, c, d%w, "sdtContent")
+                        if (e > 0) call parse_inline(d, part, e, base, link, field_depth, field_hidden)
+                    else if (xml_is(x, c, d%w, "ins") .or. xml_is(x, c, d%w, "smartTag") .or. &
+                        xml_is(x, c, d%w, "customXml") .or. xml_is(x, c, d%w, "fldSimple") .or. &
+                        xml_is(x, c, d%w, "moveTo") .or. xml_is(x, c, d%w, "dir") .or. &
+                        xml_is(x, c, d%w, "bdo")) then
+                        call parse_inline(d, part, c, base, link, field_depth, field_hidden)
+                    else if (xml_is(x, c, d%mc, "AlternateContent")) then
+                        e = xml_child(x, c, d%mc, "Choice")
+                        if (e > 0) call parse_inline(d, part, e, base, link, field_depth, field_hidden)
+                    end if
+                end associate
+            end if
+            c = d%parts(part)%xml%nodes(c)%next
+        end do
+    end subroutine parse_inline
+
+    recursive subroutine parse_run(d, part, r, base, link, field_depth, field_hidden)
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: part, r
+        type(rprops_t), intent(in) :: base
+        character(*), intent(in) :: link
+        integer, intent(inout) :: field_depth, field_hidden
+        type(rprops_t) :: direct, rp, crp
+        type(pprops_t) :: unused
+        type(builder_t) :: text
+        integer :: c, e, s
+        character(len=:), allocatable :: kind, v
+        associate (x => d%parts(part)%xml)
+            direct = read_rprops(x, xml_child(x, r, d%w, "rPr"), d%w)
+        end associate
+        crp = rprops_t()
+        s = style_of(d, direct%style, "character")
+        if (len_trim(direct%style) > 0) call style_chain(d, s, crp, unused, 0)
+        rp = merge_r(merge_r(base, crp), direct)
+        call resolve_font(d, rp)
+        c = d%parts(part)%xml%nodes(r)%first
+        do while (c > 0)
+            if (d%parts(part)%xml%nodes(c)%kind == XML_ELEMENT) then
+                associate (x => d%parts(part)%xml)
+                    if (xml_is(x, c, d%w, "fldChar")) then
+                        kind = xml_attr(x, c, "fldCharType")
+                        if (kind == "begin") then
+                            call flush()
+                            field_depth = field_depth + 1
+                            field_hidden = field_hidden + 1
+                        else if (kind == "separate") then
+                            if (field_hidden > 0) field_hidden = field_hidden - 1
+                        else if (kind == "end") then
+                            call flush()
+                            if (field_depth > 0) field_depth = field_depth - 1
+                            field_hidden = min(field_hidden, field_depth)
+                        end if
+                    else if (field_hidden > 0 .or. rp%vanish == 1) then
+                        continue
+                    else if (xml_is(x, c, d%w, "t")) then
+                        call text%add(xml_content(x, c))
+                    else if (xml_is(x, c, d%w, "tab") .or. xml_is(x, c, d%w, "ptab")) then
+                        call flush()
+                        call add_run(d, RUN_TAB, "", rp, part, r, link)
+                    else if (xml_is(x, c, d%w, "br")) then
+                        call flush()
+                        v = xml_attr(x, c, "type", "textWrapping")
+                        call add_run(d, merge(RUN_PAGE_BREAK, RUN_BREAK, v == "page"), "", rp, part, &
+                            r, link)
+                    else if (xml_is(x, c, d%w, "cr")) then
+                        call flush()
+                        call add_run(d, RUN_BREAK, "", rp, part, r, link)
+                    else if (xml_is(x, c, d%w, "noBreakHyphen")) then
+                        call text%add("-")
+                    else if (xml_is(x, c, d%w, "sym")) then
+                        call text%add(bullet(utf8_encode(hex_value(xml_attr(x, c, "char")))))
+                    else if (xml_is(x, c, d%w, "footnoteReference") .or. &
+                        xml_is(x, c, d%w, "endnoteReference")) then
+                        call flush()
+                        d%footnote_count = d%footnote_count + 1
+                        crp = rp
+                        crp%valign = 1
+                        call add_run(d, RUN_TEXT, itoa(d%footnote_count), crp, part, r, link)
+                    else if (xml_is(x, c, d%w, "drawing")) then
+                        call flush()
+                        call parse_drawing(d, part, c, rp, r, link)
+                    else if (xml_is(x, c, d%mc, "AlternateContent")) then
+                        e = xml_child(x, c, d%mc, "Choice")
+                        if (e > 0) then
+                            e = xml_child(x, e, d%w, "drawing")
+                            if (e > 0) then
+                                call flush()
+                                call parse_drawing(d, part, e, rp, r, link)
+                            end if
+                        end if
+                    end if
+                end associate
+            end if
+            c = d%parts(part)%xml%nodes(c)%next
+        end do
+        call flush()
+    contains
+        subroutine flush()
+            if (text%n == 0) return
+            call add_run(d, RUN_TEXT, text%str(), rp, part, r, link)
+            call text%clear()
+        end subroutine flush
+    end subroutine parse_run
+
+    subroutine resolve_font(d, rp)
+        !! Theme fonts replaced by the theme's family.
+        type(docx_t), intent(in) :: d
+        type(rprops_t), intent(inout) :: rp
+        if (len_trim(rp%font) > 0) return
+        if (rp%font_theme(1:5) == "major") then
+            rp%font = d%major_font
+        else if (len_trim(rp%font_theme) > 0) then
+            rp%font = d%minor_font
+        else if (len_trim(d%minor_font) > 0) then
+            rp%font = d%minor_font
+        end if
+    end subroutine resolve_font
+
+    subroutine parse_drawing(d, part, drawing, rp, r, link)
+        !! An inline or anchored picture: its extent and the image part of its blip.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: part, drawing, r
+        type(rprops_t), intent(in) :: rp
+        character(*), intent(in) :: link
+        integer :: holder, ext, blip, k
+        character(len=:), allocatable :: target
+        holder = 0
+        ext = 0
+        blip = 0
+        associate (x => d%parts(part)%xml)
+            holder = x%nodes(drawing)%first
+            do while (holder > 0)
+                if (x%nodes(holder)%kind == XML_ELEMENT) exit
+                holder = x%nodes(holder)%next
+            end do
+            if (holder == 0) return
+            k = x%nodes(holder)%first
+            do while (k > 0)
+                if (x%nodes(k)%kind == XML_ELEMENT) then
+                    if (xml_local(x, k) == "extent") ext = k
+                end if
+                k = x%nodes(k)%next
+            end do
+            do k = holder, x%n
+                if (x%nodes(k)%kind == XML_ELEMENT) then
+                    if (xml_local(x, k) == "blip") then
+                        blip = k
+                        exit
+                    end if
+                end if
+                if (k > holder .and. .not. inside(x, k, holder)) exit
+            end do
+            if (blip == 0) return
+            target = rel_target(d, part, xml_attr(x, blip, "embed"))
+            call add_run(d, RUN_IMAGE, "", rp, part, r, link)
+            d%runs(d%n_runs)%image = target
+            d%runs(d%n_runs)%floating = xml_local(x, holder) == "anchor"
+            if (ext > 0) then
+                d%runs(d%n_runs)%cx = big_attr(x, ext, "cx")
+                d%runs(d%n_runs)%cy = big_attr(x, ext, "cy")
+            end if
+        end associate
+    end subroutine parse_drawing
+
+    integer(int64) function big_attr(x, node, name) result(v)
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: node
+        character(*), intent(in) :: name
+        integer :: ios
+        character(len=:), allocatable :: raw
+        raw = xml_attr(x, node, name, "0")
+        read (raw, *, iostat=ios) v
+        if (ios /= 0) v = 0
+    end function big_attr
+
+    logical function inside(x, k, ancestor)
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: k, ancestor
+        integer :: a
+        inside = .false.
+        a = x%nodes(k)%parent
+        do while (a > 0)
+            if (a == ancestor) then
+                inside = .true.
+                return
+            end if
+            a = x%nodes(a)%parent
+        end do
+    end function inside
+
+    subroutine add_run(d, kind, text, rp, part, node, link)
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: kind, part, node
+        character(*), intent(in) :: text, link
+        type(rprops_t), intent(in) :: rp
+        type(run_t), allocatable :: grown(:)
+        if (d%n_runs == size(d%runs)) then
+            allocate (grown(2 * d%n_runs))
+            grown(1:d%n_runs) = d%runs(1:d%n_runs)
+            call move_alloc(grown, d%runs)
+        end if
+        d%n_runs = d%n_runs + 1
+        d%runs(d%n_runs) = run_t(kind=kind, rp=rp, part=part, node=node)
+        d%runs(d%n_runs)%text = text
+        d%runs(d%n_runs)%link = link
+        d%runs(d%n_runs)%image = ""
+    end subroutine add_run
+
+    ! --- tables -------------------------------------------------------------
+
+    recursive subroutine parse_table(d, part, tbl, list)
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: part, tbl
+        integer, allocatable, intent(inout) :: list(:)
+        type(table_t), allocatable :: grown(:)
+        type(table_t) :: t
+        type(rprops_t) :: trp
+        type(pprops_t) :: tpp
+        integer :: tblpr, e, c, r, nr, nc, s, b, k
+        character(len=:), allocatable :: v
+        associate (x => d%parts(part)%xml)
+            tblpr = xml_child(x, tbl, d%w, "tblPr")
+            e = xml_child(x, tblpr, d%w, "tblStyle")
+            v = ""
+            if (e > 0) v = xml_attr(x, e, "val")
+            s = style_of(d, v, "table")
+            b = UNSET
+            if (s > 0) then
+                call style_chain(d, s, trp, tpp, 0)
+                k = s
+                do while (k > 0 .and. b == UNSET)
+                    b = d%styles(k)%borders
+                    if (len_trim(d%styles(k)%based_on) == 0) exit
+                    k = style_of(d, d%styles(k)%based_on, "table")
+                end do
+            end if
+            e = borders_of(x, xml_child(x, tblpr, d%w, "tblBorders"))
+            if (e /= UNSET) b = e
+            t%borders = b == 1
+            t%indent = max(0, twips(x, xml_child(x, tblpr, d%w, "tblInd"), "w"))
+            e = xml_child(x, tblpr, d%w, "jc")
+            if (e > 0) then
+                v = xml_attr(x, e, "val")
+                if (v == "center") t%align = 1
+                if (v == "right" .or. v == "end") t%align = 2
+            end if
+            t%node = tbl
+            t%part = part
+            nc = 0
+            e = xml_child(x, tbl, d%w, "tblGrid")
+            c = xml_child(x, e, d%w, "gridCol")
+            do while (c > 0)
+                if (xml_is(x, c, d%w, "gridCol")) nc = nc + 1
+                c = xml_next(x, c)
+            end do
+            allocate (t%grid(nc))
+            nc = 0
+            c = xml_child(x, e, d%w, "gridCol")
+            do while (c > 0)
+                if (xml_is(x, c, d%w, "gridCol")) then
+                    nc = nc + 1
+                    t%grid(nc) = max(0, twips(x, c, "w"))
+                end if
+                c = xml_next(x, c)
+            end do
+            nr = 0
+            r = xml_child(x, tbl, d%w, "tr")
+            do while (r > 0)
+                if (xml_is(x, r, d%w, "tr")) nr = nr + 1
+                r = xml_next(x, r)
+            end do
+        end associate
+        allocate (t%rows(nr))
+        nr = 0
+        r = xml_child(d%parts(part)%xml, tbl, d%w, "tr")
+        do while (r > 0)
+            if (xml_is(d%parts(part)%xml, r, d%w, "tr")) then
+                nr = nr + 1
+                call parse_row(d, part, r, t%rows(nr), trp, tpp)
+            end if
+            r = xml_next(d%parts(part)%xml, r)
+        end do
+        if (d%n_tables == size(d%tables)) then
+            allocate (grown(2 * d%n_tables))
+            grown(1:d%n_tables) = d%tables(1:d%n_tables)
+            call move_alloc(grown, d%tables)
+        end if
+        d%n_tables = d%n_tables + 1
+        d%tables(d%n_tables) = t
+        call add_block(d, BLOCK_TABLE, d%n_tables, list)
+    end subroutine parse_table
+
+    recursive subroutine parse_row(d, part, tr, row, trp, tpp)
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: part, tr
+        type(row_t), intent(out) :: row
+        type(rprops_t), intent(in) :: trp
+        type(pprops_t), intent(in) :: tpp
+        integer :: trpr, e, c, n, tcpr
+        character(len=:), allocatable :: v
+        associate (x => d%parts(part)%xml)
+            row%node = tr
+            trpr = xml_child(x, tr, d%w, "trPr")
+            e = xml_child(x, trpr, d%w, "trHeight")
+            if (e > 0) then
+                row%height = max(0, twips(x, e, "val"))
+                row%exact = xml_attr(x, e, "hRule") == "exact"
+            end if
+            row%header = on_off(x, xml_child(x, trpr, d%w, "tblHeader")) == 1
+            n = 0
+            c = xml_child(x, tr, d%w, "tc")
+            do while (c > 0)
+                if (xml_is(x, c, d%w, "tc")) n = n + 1
+                c = xml_next(x, c)
+            end do
+        end associate
+        allocate (row%cells(n))
+        n = 0
+        c = xml_child(d%parts(part)%xml, tr, d%w, "tc")
+        do while (c > 0)
+            if (xml_is(d%parts(part)%xml, c, d%w, "tc")) then
+                n = n + 1
+                associate (x => d%parts(part)%xml, cell => row%cells(n))
+                    cell%node = c
+                    tcpr = xml_child(x, c, d%w, "tcPr")
+                    e = xml_child(x, tcpr, d%w, "tcW")
+                    if (e > 0) then
+                        if (xml_attr(x, e, "type", "dxa") == "dxa") cell%width = max(0, twips(x, e, "w"))
+                    end if
+                    e = twips(x, xml_child(x, tcpr, d%w, "gridSpan"), "val")
+                    if (e /= UNSET) cell%span = max(1, e)
+                    e = xml_child(x, tcpr, d%w, "vMerge")
+                    if (e > 0) then
+                        v = xml_attr(x, e, "val", "continue")
+                        cell%vmerge = merge(VMERGE_RESTART, VMERGE_CONTINUE, v == "restart")
+                    end if
+                    e = xml_child(x, tcpr, d%w, "shd")
+                    if (e > 0) cell%fill = hex_color(xml_attr(x, e, "fill"))
+                end associate
+                allocate (row%cells(n)%blocks(0))
+                call parse_blocks(d, part, c, row%cells(n)%blocks, trp, tpp)
+            end if
+            c = xml_next(d%parts(part)%xml, c)
+        end do
+    end subroutine parse_row
+
+    ! --- queries ------------------------------------------------------------
+
+    function docx_para_text(d, k) result(s)
+        !! Text of paragraph k: tabs as TAB, breaks as LF, images left out.
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: k
+        character(len=:), allocatable :: s
+        type(builder_t) :: b
+        integer :: j
+        do j = d%paras(k)%first_run, d%paras(k)%first_run + d%paras(k)%n_runs - 1
+            select case (d%runs(j)%kind)
+            case (RUN_TEXT)
+                call b%add(d%runs(j)%text)
+            case (RUN_TAB)
+                call b%add(achar(9))
+            case (RUN_BREAK, RUN_PAGE_BREAK)
+                call b%add(achar(10))
+            end select
+        end do
+        s = b%str()
+    end function docx_para_text
+
+    function docx_body_paras(d) result(list)
+        !! Paragraphs directly in the body, in order (tables left out).
+        type(docx_t), intent(in) :: d
+        integer, allocatable :: list(:)
+        integer :: k, n
+        n = 0
+        do k = 1, size(d%body)
+            if (d%blocks(d%body(k))%kind == BLOCK_PARA) n = n + 1
+        end do
+        allocate (list(n))
+        n = 0
+        do k = 1, size(d%body)
+            if (d%blocks(d%body(k))%kind == BLOCK_PARA) then
+                n = n + 1
+                list(n) = d%blocks(d%body(k))%index
+            end if
+        end do
+    end function docx_body_paras
+
+    function docx_font(d, rp) result(family)
+        !! Family of a run's font, theme fonts resolved.
+        type(docx_t), intent(in) :: d
+        type(rprops_t), intent(in) :: rp
+        character(len=:), allocatable :: family
+        family = trim(rp%font)
+        if (len(family) == 0) family = trim(d%minor_font)
+    end function docx_font
+
+    integer function hex_value(s) result(v)
+        character(*), intent(in) :: s
+        integer :: ios
+        read (s, '(z8)', iostat=ios) v
+        if (ios /= 0) v = 63
+    end function hex_value
+
+    function itoa(i) result(s)
+        integer, intent(in) :: i
+        character(len=:), allocatable :: s
+        character(len=16) :: buf
+        write (buf, '(i0)') i
+        s = trim(buf)
+    end function itoa
+
+end module ooxml_docx

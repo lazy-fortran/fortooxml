@@ -17,8 +17,8 @@ helpy's names and arguments. fortooxml depends on
 
 Depends on fortzip Z1 and fortstd D2.
 
-- [ ] Package read and write: parts, relationships, content types.
-- [ ] XML reader and writer that keeps every untouched byte, including
+- [x] Package read and write: parts, relationships, content types.
+- [x] XML reader and writer that keeps every untouched byte, including
       namespaces, whitespace and unknown elements.
 
 Acceptance: a generated package read and written without changes is
@@ -26,13 +26,15 @@ byte-identical, and LibreOffice opens it.
 
 ## X2: reading Word documents
 
-- [ ] Content tree: sections with page size and margins, paragraphs with
+- [x] Content tree: sections with page size and margins, paragraphs with
       styles and numbering, runs with direct formatting, tables with merged
       cells, inline and anchored images, hyperlinks, fields as their cached
       results, headers, footers, footnotes, comments.
-- [ ] Style resolution: document defaults, paragraph and character styles,
+- [x] Style resolution: document defaults, paragraph and character styles,
       table styles, direct formatting, in the order Word applies them.
 - [ ] `info`, `read`, `outline`, `find`, `styles`, `tables` with helpy's output.
+      `read` (body paragraphs with text and style) matches helpy's for the
+      generated sample. Footnote and comment texts are not read yet.
 
 Acceptance: for generated documents covering each element, `read` gives the
 same text and `outline` the same headings as helpy's `docx_read` and
