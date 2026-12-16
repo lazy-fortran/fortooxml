@@ -11,7 +11,7 @@ module ooxml_docx
     use ooxml_xml, only: xml_doc_t, xml_parse, xml_child, xml_next, xml_attr, xml_local, xml_is, &
         xml_content, xml_ns_number, xml_has_attr, XML_ELEMENT
     use ooxml_package, only: package_t, package_open, package_part, package_rels, package_main, rel_t, &
-        REL_STYLES, REL_SETTINGS, REL_FONT_TABLE, REL_FOOTNOTES, REL_ENDNOTES, REL_NUMBERING, REL_THEME, REL_HEADER, REL_FOOTER, REL_HYPERLINK, REL_IMAGE
+        REL_STYLES, REL_SETTINGS, REL_FONT_TABLE, REL_FOOTNOTES, REL_ENDNOTES, REL_COMMENTS, REL_NUMBERING, REL_THEME, REL_HEADER, REL_FOOTER, REL_HYPERLINK, REL_IMAGE
     use ooxml_math, only: math_t, math_read, M_TEXT
     use ooxml_props, only: rprops_t, pprops_t, tcprops_t, merge_r, merge_p, merge_tc, read_rprops, &
         read_pprops, read_tcprops, border_t, read_border_of, UNSET, twips, hex_color, on_off, EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, &
@@ -26,6 +26,7 @@ module ooxml_docx
     integer, parameter, public :: RUN_TEXT = 1, RUN_TAB = 2, RUN_BREAK = 3, RUN_PAGE_BREAK = 4, &
         RUN_IMAGE = 5, RUN_BOX = 6, RUN_MATH = 7
     integer, parameter, public :: BLOCK_PARA = 1, BLOCK_TABLE = 2
+    integer, parameter, public :: CHANGE_NONE = 0, CHANGE_INSERT = 1, CHANGE_DELETE = 2
     integer, parameter, public :: VMERGE_NONE = 0, VMERGE_RESTART = 1, VMERGE_CONTINUE = 2
 
     type, public :: run_t
@@ -65,10 +66,21 @@ module ooxml_docx
         ! it is a display equation of m:oMathPara (a line of its own)
         integer :: math = 0
         logical :: display = .false.
+        ! a tracked change: CHANGE_INSERT or CHANGE_DELETE, by its author; the
+        ! comment whose range holds the run (index into docx_t%comments)
+        integer :: change = CHANGE_NONE
+        character(len=64) :: author = ""
+        integer :: comment = 0
         ! pictures: the cropped share of each edge (left, top, right, bottom)
         ! in thousandths of a percent, from a:srcRect
         integer :: crop(4) = 0
     end type run_t
+
+    type, public :: comment_t
+        integer :: id = -1
+        character(len=64) :: author = ""
+        integer, allocatable :: blocks(:)
+    end type comment_t
 
     type, public :: note_t
         !! A footnote or endnote: its id in its part, number as referenced,
@@ -248,6 +260,12 @@ module ooxml_docx
         integer :: default_tab = 720        ! twips between default tab stops
         logical :: even_odd = .false.       ! w:evenAndOddHeaders
         type(math_t) :: math                ! equations of all RUN_MATH runs
+        type(comment_t), allocatable :: comments(:)
+        integer :: n_comments = 0
+        ! while reading: the change being read and its author, the open comments
+        integer :: change_now = CHANGE_NONE
+        character(len=64) :: author_now = ""
+        integer, allocatable :: open_comments(:)
         ! the outermost field being read: its code, the kind of its result,
         ! and whether a result run was seen
         character(len=:), allocatable :: field_code
@@ -314,6 +332,7 @@ contains
         do k = 1, size(d%sections)
             call load_header_footer(d, k)
         end do
+        call load_comments(d)
         call load_notes(d, REL_FOOTNOTES, .false.)
         call load_notes(d, REL_ENDNOTES, .true.)
     end subroutine docx_open
@@ -1204,9 +1223,16 @@ contains
                         if (len_trim(d%field_kind) > 0 .and. .not. d%field_result) &
                             call add_run(d, RUN_TEXT, "1", base, part, c, link)
                         d%field_kind = ""
-                    else if (xml_is(x, c, d%w, "ins") .or. xml_is(x, c, d%w, "smartTag") .or. &
-                        xml_is(x, c, d%w, "customXml") .or. &
-                        xml_is(x, c, d%w, "moveTo") .or. xml_is(x, c, d%w, "dir") .or. &
+                    else if (xml_is(x, c, d%w, "ins") .or. xml_is(x, c, d%w, "moveTo")) then
+                        call tracked(CHANGE_INSERT)
+                    else if (xml_is(x, c, d%w, "del") .or. xml_is(x, c, d%w, "moveFrom")) then
+                        call tracked(CHANGE_DELETE)
+                    else if (xml_is(x, c, d%w, "commentRangeStart")) then
+                        call open_comment(d, twips(x, c, "id"))
+                    else if (xml_is(x, c, d%w, "commentRangeEnd")) then
+                        call close_comment(d, twips(x, c, "id"))
+                    else if (xml_is(x, c, d%w, "smartTag") .or. &
+                        xml_is(x, c, d%w, "customXml") .or. xml_is(x, c, d%w, "dir") .or. &
                         xml_is(x, c, d%w, "bdo")) then
                         call parse_inline(d, part, c, base, link, field_depth, field_hidden)
                     else if (xml_is(x, c, d%mc, "AlternateContent")) then
@@ -1217,6 +1243,19 @@ contains
             end if
             c = d%parts(part)%xml%nodes(c)%next
         end do
+    contains
+        recursive subroutine tracked(kind)
+            integer, intent(in) :: kind
+            integer :: before
+            character(len=64) :: who
+            before = d%change_now
+            who = d%author_now
+            d%change_now = kind
+            d%author_now = xml_attr(d%parts(part)%xml, c, "author")
+            call parse_inline(d, part, c, base, link, field_depth, field_hidden)
+            d%change_now = before
+            d%author_now = who
+        end subroutine tracked
     end subroutine parse_inline
 
     subroutine math_runs(d, part, e, base, link, display)
@@ -1324,7 +1363,7 @@ contains
                             d%field_code = d%field_code // xml_content(x, c)
                     else if (field_hidden > 0 .or. rp%vanish == 1) then
                         continue
-                    else if (xml_is(x, c, d%w, "t")) then
+                    else if (xml_is(x, c, d%w, "t") .or. xml_is(x, c, d%w, "delText")) then
                         call text%add(xml_content(x, c))
                     else if (xml_is(x, c, d%w, "tab") .or. xml_is(x, c, d%w, "ptab")) then
                         call flush()
@@ -1931,11 +1970,82 @@ contains
         d%runs(d%n_runs)%text = text
         d%runs(d%n_runs)%link = link
         d%runs(d%n_runs)%image = ""
+        d%runs(d%n_runs)%change = d%change_now
+        if (d%change_now /= CHANGE_NONE) d%runs(d%n_runs)%author = d%author_now
+        if (allocated(d%open_comments)) then
+            if (size(d%open_comments) > 0) d%runs(d%n_runs)%comment = &
+                comment_index(d, d%open_comments(size(d%open_comments)))
+        end if
         if (kind == RUN_TEXT .and. len_trim(d%field_kind) > 0) then
             d%runs(d%n_runs)%field = d%field_kind
             d%field_result = .true.
         end if
     end subroutine add_run
+
+    subroutine open_comment(d, id)
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: id
+        if (.not. allocated(d%open_comments)) allocate (d%open_comments(0))
+        d%open_comments = [d%open_comments, id]
+        if (comment_index(d, id) == 0) call add_comment(d, id)
+    end subroutine open_comment
+
+    subroutine close_comment(d, id)
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: id
+        integer :: k
+        if (.not. allocated(d%open_comments)) return
+        k = findloc(d%open_comments, id, 1, back=.true.)
+        if (k > 0) d%open_comments = [d%open_comments(1:k - 1), d%open_comments(k + 1:)]
+    end subroutine close_comment
+
+    subroutine add_comment(d, id)
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: id
+        type(comment_t), allocatable :: grown(:)
+        if (.not. allocated(d%comments)) allocate (d%comments(4))
+        if (d%n_comments == size(d%comments)) then
+            allocate (grown(2 * d%n_comments))
+            grown(1:d%n_comments) = d%comments(1:d%n_comments)
+            call move_alloc(grown, d%comments)
+        end if
+        d%n_comments = d%n_comments + 1
+        d%comments(d%n_comments) = comment_t(id=id)
+        allocate (d%comments(d%n_comments)%blocks(0))
+    end subroutine add_comment
+
+    integer function comment_index(d, id) result(k)
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: id
+        do k = 1, d%n_comments
+            if (d%comments(k)%id == id) return
+        end do
+        k = 0
+    end function comment_index
+
+    subroutine load_comments(d)
+        !! Authors and texts of the comments whose ranges the document holds.
+        type(docx_t), intent(inout) :: d
+        character(len=:), allocatable :: name
+        type(status_t) :: st
+        integer :: j, c, k
+        name = rel_target(d, 1, "", REL_COMMENTS)
+        if (len(name) == 0 .or. d%n_comments == 0) return
+        call add_part(d, name, st)
+        if (.not. st%ok()) return
+        j = d%n_parts
+        c = d%parts(j)%xml%nodes(d%parts(j)%xml%root)%first
+        do while (c > 0)
+            if (d%parts(j)%xml%nodes(c)%kind == XML_ELEMENT) then
+                k = comment_index(d, twips(d%parts(j)%xml, c, "id"))
+                if (k > 0) then
+                    d%comments(k)%author = xml_attr(d%parts(j)%xml, c, "author")
+                    call parse_blocks(d, j, c, d%comments(k)%blocks, rprops_t(), pprops_t())
+                end if
+            end if
+            c = d%parts(j)%xml%nodes(c)%next
+        end do
+    end subroutine load_comments
 
     subroutine add_note(d, id, endnote)
         !! A note referenced here, numbered in order of reference per kind.
@@ -2393,6 +2503,7 @@ contains
         type(builder_t) :: b
         integer :: j
         do j = d%paras(k)%first_run, d%paras(k)%first_run + d%paras(k)%n_runs - 1
+            if (d%runs(j)%change == CHANGE_DELETE) cycle
             select case (d%runs(j)%kind)
             case (RUN_TEXT)
                 call b%add(d%runs(j)%text)

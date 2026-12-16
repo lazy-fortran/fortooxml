@@ -441,7 +441,11 @@ contains
         call zip_add(z, "word/_rels/document.xml.rels", str_to_bytes('<?xml version="1.0"?>' // &
             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
             '<Relationship Id="rId1" Type="' // RELS // 'numbering" Target="numbering.xml"/>' // &
+            '<Relationship Id="rId2" Type="' // RELS // 'comments" Target="comments.xml"/>' // &
             '</Relationships>'))
+        call zip_add(z, "word/comments.xml", str_to_bytes('<?xml version="1.0"?><w:comments ' // NSW // &
+            '><w:comment w:id="4" w:author="Ann"><w:p><w:r><w:t>Why?</w:t></w:r></w:p></w:comment>' // &
+            '</w:comments>'))
         call zip_add(z, "word/numbering.xml", str_to_bytes('<?xml version="1.0"?><w:numbering ' // &
             NSW // '><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/>' // &
             '<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:suff w:val="space"/></w:lvl>' // &
@@ -457,6 +461,9 @@ contains
             '</w:r><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox><w:default w:val="1"/>' // &
             '</w:checkBox></w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMCHECKBOX </w:instrText>' // &
             '</w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>' // &
+            '<w:p><w:commentRangeStart w:id="4"/><w:r><w:t>old</w:t></w:r><w:commentRangeEnd w:id="4"/>' // &
+            '<w:ins w:author="Bo"><w:r><w:t>new</w:t></w:r></w:ins><w:del w:author="Cy"><w:r>' // &
+            '<w:delText>gone</w:delText></w:r></w:del></w:p>' // &
             '<w:p><m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">' // &
             '<m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den>' // &
             '</m:f></m:oMath></m:oMathPara></w:p>' // &
@@ -478,11 +485,21 @@ contains
             call check(r%rp%shade == int(z'FFFF00') .and. r%rp%spacing == 40, "run shading and spacing")
         end associate
         call check(docx_para_text(d, body(6)) == "abc" // utf8_encode(9746), "a checked form checkbox")
-        associate (r => d%runs(d%paras(body(7))%first_run))
+        associate (f => d%paras(body(7))%first_run)
+            call check(d%paras(body(7))%n_runs == 3 .and. d%runs(f)%comment == 1 .and. &
+                d%runs(f + 1)%change == CHANGE_INSERT .and. trim(d%runs(f + 1)%author) == "Bo" .and. &
+                d%runs(f + 2)%change == CHANGE_DELETE .and. d%runs(f + 2)%text == "gone", &
+                "tracked changes with their authors, deleted text kept, a comment's range")
+            call check(docx_para_text(d, body(7)) == "oldnew", "plain text without deletions")
+        end associate
+        call check(d%n_comments == 1, "one comment")
+        if (d%n_comments == 1) call check(trim(d%comments(1)%author) == "Ann" .and. &
+            docx_para_text(d, d%blocks(d%comments(1)%blocks(1))%index) == "Why?", "the comment's author and text")
+        associate (r => d%runs(d%paras(body(8))%first_run))
             call check(r%kind == RUN_MATH .and. r%display .and. r%text == "ab", "a display equation")
             call check(d%math%nodes(d%math%nodes(r%math)%kids(1))%kind == M_FRAC, "its fraction")
         end associate
-        associate (r => d%runs(d%paras(body(8))%first_run + 1))
+        associate (r => d%runs(d%paras(body(9))%first_run + 1))
             call check(r%kind == RUN_MATH .and. .not. r%display .and. r%text == "x2", "an inline equation")
             call check(d%math%nodes(d%math%nodes(r%math)%kids(1))%kind == M_SUP, "its superscript")
         end associate
