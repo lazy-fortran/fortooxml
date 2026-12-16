@@ -617,6 +617,11 @@ contains
             "run properties in schema order")
         call docx_format(d, edit_place_t(k, first + 3, 0), edit_place_t(k, first + 3, 6), "b", "0", st)
         call check(d%runs(first + 3)%rp%bold == 0, "bold switched off")
+        call docx_format(d, edit_place_t(k, first + 3, 0), edit_place_t(k, first + 3, 6), "rFonts", "Arial", st)
+        call docx_format(d, edit_place_t(k, first + 3, 0), edit_place_t(k, first + 3, 6), "color", "FF0000", st)
+        call docx_format(d, edit_place_t(k, first + 3, 0), edit_place_t(k, first + 3, 6), "highlight", "yellow", st)
+        call check(trim(d%runs(first + 3)%rp%font) == "Arial" .and. d%runs(first + 3)%rp%color == int(z'FF0000') &
+            .and. d%runs(first + 3)%rp%highlight == int(z'FFFF00'), "font family, colour and highlight set")
         call docx_para_style(d, k, "Heading1", st)
         call check(st%ok() .and. d%paras(k)%level == 0, "a paragraph style set")
         call docx_para_style(d, k, "", st)
