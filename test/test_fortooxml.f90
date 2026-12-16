@@ -220,7 +220,12 @@ contains
             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
             '<Relationship Id="rId1" Type="' // RELS // 'styles" Target="styles.xml"/>' // &
             '<Relationship Id="rId2" Type="' // RELS // 'fontTable" Target="fontTable.xml"/>' // &
+            '<Relationship Id="rId3" Type="' // RELS // 'footnotes" Target="footnotes.xml"/>' // &
             '</Relationships>'))
+        call zip_add(z, "word/footnotes.xml", str_to_bytes('<?xml version="1.0"?><w:footnotes ' // NSW // &
+            '><w:footnote w:type="separator" w:id="-1"><w:p/></w:footnote><w:footnote w:id="7"><w:p>' // &
+            '<w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> A note.</w:t></w:r></w:p>' // &
+            '</w:footnote></w:footnotes>'))
         call zip_add(z, "word/fontTable.xml", str_to_bytes('<?xml version="1.0"?><w:fonts ' // NSW // &
             '><w:font w:name="Times Roman"><w:altName w:val="Times New Roman"/><w:family ' // &
             'w:val="roman"/></w:font><w:font w:name="Helv"><w:family w:val="swiss"/></w:font>' // &
@@ -264,7 +269,8 @@ contains
             '<w:r><w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" style="position:absolute;' // &
             'margin-left:10pt;margin-top:1in;width:2cm;height:20pt" fillcolor="#00ff00"><v:textbox>' // &
             '<w:txbxContent><w:p><w:r><w:t>vml</w:t></w:r></w:p></w:txbxContent></v:textbox></v:rect>' // &
-            '</w:pict></w:r><w:r><w:t>after</w:t></w:r></w:p>' // &
+            '</w:pict></w:r><w:r><w:t>after</w:t></w:r><w:r><w:footnoteReference w:id="7"/></w:r>' // &
+            '</w:p>' // &
             '<w:p><w:fldSimple w:instr=" PAGE "><w:r><w:t>3</w:t></w:r></w:fldSimple><w:r><w:fldChar ' // &
             'w:fldCharType="begin"/></w:r><w:r><w:instrText> NUMPAGES </w:instrText></w:r><w:r>' // &
             '<w:fldChar w:fldCharType="end"/></w:r></w:p>' // &
@@ -327,7 +333,15 @@ contains
             docx_font_alternative(d, "Helv") == "Arial" .and. docx_font_alternative(d, "Other") == "", &
             "font alternatives from the font table")
         k = body_para_from_end(d, 2)
-        call check(d%paras(k)%n_runs == 3 .and. d%runs(d%paras(k)%first_run)%kind == RUN_BOX .and. &
+        call check(d%n_notes == 1, "one note referenced")
+        if (d%n_notes == 1) then
+            call check(d%runs(d%paras(k)%first_run + 3)%note == 1 .and. &
+                d%runs(d%paras(k)%first_run + 3)%text == "1", "the reference shows its number")
+            call check(size(d%notes(1)%blocks) == 1, "the note's paragraph")
+            if (size(d%notes(1)%blocks) == 1) call check(docx_para_text(d, &
+                d%blocks(d%notes(1)%blocks(1))%index) == "1 A note.", "the note's number and text")
+        end if
+        call check(d%paras(k)%n_runs == 4 .and. d%runs(d%paras(k)%first_run)%kind == RUN_BOX .and. &
             d%runs(d%paras(k)%first_run + 2)%text == "after", "boxes keep their paragraph's runs together")
         associate (box => d%runs(d%paras(k)%first_run), vml => d%runs(d%paras(k)%first_run + 1))
             call check(box%floating .and. box%fill == int(z'4472C4') .and. box%line == int(z'FF0000') &
@@ -340,8 +354,8 @@ contains
                 vml%h_off == 127000 .and. vml%v_off == 914400 .and. abs(vml%cx - 720000) < 20, &
                 "a VML text box: position, size and fill")
         end associate
-        k = d%paras(d%n_paras)%first_run
-        call check(d%paras(d%n_paras)%n_runs == 2 .and. trim(d%runs(k)%field) == "page" .and. &
+        k = d%paras(body_para_from_end(d, 1))%first_run
+        call check(d%paras(body_para_from_end(d, 1))%n_runs == 2 .and. trim(d%runs(k)%field) == "page" .and. &
             d%runs(k)%text == "3" .and. trim(d%runs(k + 1)%field) == "numpages", &
             "page fields: a stored result and one without")
         if (size(d%sections) == 2) call check(d%sections(2)%page_start == 5 .and. &
