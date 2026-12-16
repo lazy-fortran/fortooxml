@@ -6,9 +6,9 @@ module ooxml_edit
     !! package and reads the document again, so that every other byte and
     !! part stays as it was.
     use fortstd, only: status_t, status_fail, builder_t, STD_ERR_ARGUMENT
-    use ooxml_xml, only: xml_doc_t, xml_patch_t, xml_serialize, xml_escape, xml_name, xml_local, xml_child, XML_ELEMENT
+    use ooxml_xml, only: xml_doc_t, xml_patch_t, xml_serialize, xml_escape, xml_name, xml_local, xml_child, xml_attr, XML_ELEMENT
     use ooxml_package, only: package_t, package_replace, package_save
-    use ooxml_docx, only: docx_t, run_t, docx_load, RUN_TEXT
+    use ooxml_docx, only: docx_t, run_t, docx_load, RUN_TEXT, CHANGE_INSERT, CHANGE_DELETE
     implicit none
     private
 
@@ -17,7 +17,9 @@ module ooxml_edit
     end type edit_place_t
 
     public :: docx_insert, docx_delete, docx_split, docx_restore, docx_save, docx_reload, &
-        docx_place_index, docx_place_at, docx_format, docx_para_style
+        docx_place_index, docx_place_at, docx_format, docx_para_style, docx_review
+
+    integer :: last_id = 0      ! the last id given to a tracked change
 
     ! w:rPr children in schema order (CT_RPr), which Word requires
     character(len=16), parameter :: RPR_ORDER(38) = [character(len=16) :: "rStyle", "rFonts", &
@@ -28,13 +30,17 @@ module ooxml_edit
 
 contains
 
-    subroutine docx_insert(d, at, text, st)
+    subroutine docx_insert(d, at, text, st, author)
         !! `text` inserted at a place; TAB becomes a tab and LF a line break,
-        !! in the formatting of the run at the place.
+        !! in the formatting of the run at the place. With `author` the
+        !! insertion is a tracked change (w:ins) by that author.
         type(docx_t), intent(inout) :: d
         type(edit_place_t), intent(in) :: at
         character(*), intent(in) :: text
         type(status_t), intent(out) :: st
+        character(*), intent(in), optional :: author
+        character(len=:), allocatable :: wrapped, rold, close, open
+        integer :: wr
         type(xml_doc_t) :: x
         type(run_t) :: r
         type(xml_patch_t) :: patch
@@ -60,6 +66,7 @@ contains
                 if (rpr > 0) inner = "<" // qualified(pre, "rPr") // ">" // children(x, rpr) // "</" // qualified(pre, "rPr") // ">"
             end if
             inner = "<" // qualified(pre, "r") // ">" // inner // runs_xml(pre, text) // "</" // qualified(pre, "r") // ">"
+            if (present(author)) inner = change_open(x, pre, "ins", author) // inner // "</" // qualified(pre, "ins") // ">"
             if (x%nodes(pe)%close_lo == x%nodes(pe)%open_lo) then
                 call set(patch, x%nodes(pe)%open_lo, x%nodes(pe)%close_hi, open_tag(x, pe) // inner // "</" // xml_name(x, pe) // ">")
             else
@@ -70,7 +77,25 @@ contains
             return
         else
             r = d%runs(p%run)
-            if (r%kind == RUN_TEXT) then
+            if (present(author) .and. r%change /= CHANGE_INSERT) then
+                ! the text in an inserted run of its own between the run's parts
+                wr = r%node
+                pre = prefix(x, wr)
+                rold = ""
+                rpr = xml_child(x, wr, d%w, "rPr")
+                if (rpr > 0) rold = x%text(x%nodes(rpr)%open_lo:x%nodes(rpr)%close_hi)
+                close = "</" // xml_name(x, wr) // ">"
+                open = "<" // xml_name(x, wr) // ">"
+                wrapped = close // change_open(x, pre, "ins", author) // open // rold // runs_xml(pre, text) // &
+                    close // "</" // qualified(pre, "ins") // ">" // open // rold
+                if (r%kind == RUN_TEXT) then
+                    patch = span_patch(d, p%run, r%text(1:p%offset) // achar(0) // r%text(p%offset + 1:), "", wrapped)
+                else if (p%offset == 0) then
+                    call set(patch, x%nodes(r%t_first)%open_lo, x%nodes(r%t_first)%open_lo - 1, wrapped)
+                else
+                    call set(patch, x%nodes(r%t_last)%close_hi + 1, x%nodes(r%t_last)%close_hi, wrapped)
+                end if
+            else if (r%kind == RUN_TEXT) then
                 patch = span_patch(d, p%run, r%text(1:p%offset) // achar(0) // r%text(p%offset + 1:), text)
             else if (p%offset == 0) then
                 call set(patch, x%nodes(r%t_first)%open_lo, x%nodes(r%t_first)%open_lo - 1, runs_xml(prefix(x, r%node), text))
@@ -83,14 +108,16 @@ contains
         call apply(d, part, patches, st)
     end subroutine docx_insert
 
-    subroutine docx_delete(d, from, to, st)
+    subroutine docx_delete(d, from, to, st, author)
         !! The text between two places removed; across paragraphs the first
         !! paragraph keeps its properties and takes the rest of the last, and
         !! everything between them goes. Both paragraphs must share a parent
-        !! (the body, one table cell, one text box).
+        !! (the body, one table cell, one text box). With `author` the text
+        !! stays as a tracked deletion (w:del) instead (see tracked_delete).
         type(docx_t), intent(inout) :: d
         type(edit_place_t), intent(in) :: from, to
         type(status_t), intent(out) :: st
+        character(*), intent(in), optional :: author
         type(xml_doc_t) :: x
         type(run_t) :: r
         type(edit_place_t) :: a, b
@@ -104,6 +131,10 @@ contains
         end if
         if (a%para < 1 .or. b%para > d%n_paras) then
             st = status_fail(STD_ERR_ARGUMENT, "no paragraph to delete from")
+            return
+        end if
+        if (present(author)) then
+            call tracked_delete(d, a, b, author, st)
             return
         end if
         part = d%paras(a%para)%part
@@ -165,13 +196,15 @@ contains
         call apply(d, part, patches, st)
     end subroutine docx_delete
 
-    subroutine docx_split(d, at, st)
+    subroutine docx_split(d, at, st, author)
         !! The paragraph split at a place: the text after it moves into a new
         !! paragraph with the same properties, which also takes over a
-        !! section break the paragraph ends.
+        !! section break the paragraph ends. With `author` the new paragraph
+        !! mark (ending the first part) is a tracked insertion.
         type(docx_t), intent(inout) :: d
         type(edit_place_t), intent(in) :: at
         type(status_t), intent(out) :: st
+        character(*), intent(in), optional :: author
         type(xml_doc_t) :: x
         type(run_t) :: r
         type(edit_place_t) :: p
@@ -240,6 +273,8 @@ contains
             else
                 call push(patches, x%nodes(r%t_last)%close_hi + 1, x%nodes(r%t_last)%close_hi, closes // opens)
             end if
+            if (present(author)) call mark_paragraph(d, x, pe, change_open(x, pre, "ins", author, empty=.true.), &
+                patches)
             ! the section break moves to the second paragraph
             if (sect > 0) call push(patches, x%nodes(sect)%open_lo, x%nodes(sect)%close_hi, "")
         end if
@@ -437,6 +472,315 @@ contains
             if (trim(RPR_ORDER(k)) == local) rank = k
         end do
     end function rank
+
+    subroutine tracked_delete(d, a, b, author, st)
+        !! The text between two places marked deleted by `author`: each run's
+        !! selected part in a w:del as w:delText, the paragraph marks between
+        !! marked deleted; text the author's own tracked insertion holds goes.
+        type(docx_t), intent(inout) :: d
+        type(edit_place_t), intent(in) :: a, b
+        character(*), intent(in) :: author
+        type(status_t), intent(out) :: st
+        type(xml_doc_t) :: x
+        type(xml_patch_t), allocatable :: patches(:)
+        integer :: part, k, j, j_lo, j_hi, lo, hi, wr, rpr, t1, t2
+        character(len=:), allocatable :: pre, rold, close, open, tname, text
+        part = d%paras(a%para)%part
+        x = d%parts(part)%xml
+        allocate (patches(0))
+        do k = a%para, b%para
+            if (d%paras(k)%part /= part) cycle
+            j_lo = d%paras(k)%first_run
+            j_hi = d%paras(k)%first_run + d%paras(k)%n_runs - 1
+            if (k == a%para) j_lo = max(a%run, j_lo)
+            if (k == b%para) j_hi = b%run
+            if (k == b%para .and. b%run == 0) j_hi = j_lo - 1
+            do j = j_lo, j_hi
+                if (.not. editable(d, j)) cycle
+                if (d%runs(j)%change == CHANGE_DELETE) cycle
+                if (j > j_lo) then
+                    if (d%runs(j)%t_first == d%runs(j - 1)%t_first) cycle
+                end if
+                t1 = d%runs(j)%t_first
+                t2 = d%runs(j)%t_last
+                if (d%runs(j)%kind == RUN_TEXT) then
+                    lo = 1
+                    hi = len(d%runs(j)%text)
+                    if (j == a%run) lo = a%offset + 1
+                    if (j == b%run) hi = min(hi, b%offset)
+                    if (hi < lo) cycle
+                else
+                    if (j == a%run .and. a%offset > 0) cycle
+                    if (j == b%run .and. b%offset == 0) cycle
+                end if
+                if (d%runs(j)%change == CHANGE_INSERT) then
+                    if (d%runs(j)%kind == RUN_TEXT) then
+                        call push_patch(patches, span_patch(d, j, d%runs(j)%text(1:lo - 1) // &
+                            d%runs(j)%text(hi + 1:), ""))
+                    else
+                        call push(patches, x%nodes(t1)%open_lo, x%nodes(t2)%close_hi, "")
+                    end if
+                    cycle
+                end if
+                wr = d%runs(j)%node
+                pre = prefix(x, wr)
+                rold = ""
+                rpr = xml_child(x, wr, d%w, "rPr")
+                if (rpr > 0) rold = x%text(x%nodes(rpr)%open_lo:x%nodes(rpr)%close_hi)
+                close = "</" // xml_name(x, wr) // ">"
+                open = "<" // xml_name(x, wr) // ">"
+                if (d%runs(j)%kind == RUN_TEXT) then
+                    tname = "t"
+                    text = d%runs(j)%text
+                    call push(patches, x%nodes(t1)%open_lo, x%nodes(t2)%close_hi, &
+                        runs_xml(pre, text(1:lo - 1), tname) // close // change_open(x, pre, "del", author) // &
+                        open // rold // runs_xml(pre, text(lo:hi), "delText") // close // "</" // &
+                        qualified(pre, "del") // ">" // open // rold // runs_xml(pre, text(hi + 1:), tname))
+                else
+                    call push(patches, x%nodes(t1)%open_lo, x%nodes(t2)%close_hi, &
+                        close // change_open(x, pre, "del", author) // open // rold // &
+                        x%text(x%nodes(t1)%open_lo:x%nodes(t2)%close_hi) // close // "</" // &
+                        qualified(pre, "del") // ">" // open // rold)
+                end if
+            end do
+            if (k < b%para) call mark_paragraph(d, x, d%paras(k)%node, &
+                change_open(x, prefix(x, d%paras(k)%node), "del", author, empty=.true.), patches)
+        end do
+        if (size(patches) == 0) return
+        call apply(d, part, patches, st)
+    end subroutine tracked_delete
+
+    subroutine mark_paragraph(d, x, pe, el, patches)
+        !! Element `el` (w:ins or w:del) as the first property of the mark of
+        !! paragraph pe, which makes its paragraph mark a tracked change.
+        type(docx_t), intent(in) :: d
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: pe
+        character(*), intent(in) :: el
+        type(xml_patch_t), allocatable, intent(inout) :: patches(:)
+        character(len=:), allocatable :: pre, rpr_el
+        integer :: ppr, rpr, at
+        pre = prefix(x, pe)
+        rpr_el = "<" // qualified(pre, "rPr") // ">" // el // "</" // qualified(pre, "rPr") // ">"
+        ppr = xml_child(x, pe, d%w, "pPr")
+        if (ppr == 0) then
+            rpr_el = "<" // qualified(pre, "pPr") // ">" // rpr_el // "</" // qualified(pre, "pPr") // ">"
+            if (x%nodes(pe)%close_lo == x%nodes(pe)%open_lo) then
+                call push(patches, x%nodes(pe)%open_lo, x%nodes(pe)%close_hi, open_tag(x, pe) // rpr_el // &
+                    "</" // xml_name(x, pe) // ">")
+            else
+                call push(patches, x%nodes(pe)%open_hi + 1, x%nodes(pe)%open_hi, rpr_el)
+            end if
+            return
+        end if
+        rpr = xml_child(x, ppr, d%w, "rPr")
+        if (rpr > 0) then
+            if (x%nodes(rpr)%close_lo == x%nodes(rpr)%open_lo) then
+                call push(patches, x%nodes(rpr)%open_lo, x%nodes(rpr)%close_hi, open_tag(x, rpr) // el // &
+                    "</" // xml_name(x, rpr) // ">")
+            else
+                call push(patches, x%nodes(rpr)%open_hi + 1, x%nodes(rpr)%open_hi, el)
+            end if
+        else if (x%nodes(ppr)%close_lo == x%nodes(ppr)%open_lo) then
+            call push(patches, x%nodes(ppr)%open_lo, x%nodes(ppr)%close_hi, open_tag(x, ppr) // rpr_el // &
+                "</" // xml_name(x, ppr) // ">")
+        else
+            ! w:rPr comes before w:sectPr and w:pPrChange
+            at = xml_child(x, ppr, d%w, "sectPr")
+            if (at == 0) at = xml_child(x, ppr, d%w, "pPrChange")
+            if (at > 0) then
+                at = x%nodes(at)%open_lo
+            else
+                at = x%nodes(ppr)%close_lo
+            end if
+            call push(patches, at, at - 1, rpr_el)
+        end if
+    end subroutine mark_paragraph
+
+    function change_open(x, pre, name, author, empty) result(s)
+        !! The start tag of a tracked change (w:ins, w:del) with a new id,
+        !! the author and the local time; `empty` for an empty element.
+        type(xml_doc_t), intent(in) :: x
+        character(*), intent(in) :: pre, name, author
+        logical, intent(in), optional :: empty
+        character(len=:), allocatable :: s
+        character(len=8) :: day
+        character(len=10) :: time
+        character(len=12) :: id
+        integer :: e, v, ios
+        character(len=:), allocatable :: a
+        do e = 1, x%n
+            if (x%nodes(e)%kind /= XML_ELEMENT) cycle
+            a = xml_attr(x, e, "id")
+            if (len(a) == 0 .or. len(a) > 9) cycle
+            if (verify(a, "0123456789") /= 0) cycle
+            read (a, *, iostat=ios) v
+            if (ios == 0) last_id = max(last_id, v)
+        end do
+        last_id = last_id + 1
+        write (id, '(i0)') last_id
+        call date_and_time(day, time)
+        s = "<" // qualified(pre, name) // " " // qualified(pre, "id") // '="' // trim(id) // '" ' // &
+            qualified(pre, "author") // '="' // xml_escape(author, .true.) // '" ' // qualified(pre, "date") // &
+            '="' // day(1:4) // "-" // day(5:6) // "-" // day(7:8) // "T" // time(1:2) // ":" // time(3:4) // &
+            ":" // time(5:6) // '"'
+        if (present(empty)) then
+            if (empty) then
+                s = s // "/>"
+                return
+            end if
+        end if
+        s = s // ">"
+    end function change_open
+
+    subroutine docx_review(d, accept, first, last, st)
+        !! Tracked changes accepted or rejected: in paragraphs first..last of
+        !! one part, or in every part for first = 0. Insertions and deletions
+        !! of text, of paragraph marks (joining paragraphs) and changes of
+        !! run and paragraph properties; other change records are dropped
+        !! on accepting.
+        type(docx_t), intent(inout) :: d
+        logical, intent(in) :: accept
+        integer, intent(in) :: first, last
+        type(status_t), intent(out) :: st
+        type(xml_patch_t), allocatable :: patches(:)
+        integer :: part, lo, hi
+        logical :: changed
+        changed = .false.
+        do part = 1, d%n_parts
+            if (first > 0) then
+                if (d%paras(first)%part /= part) cycle
+                lo = d%parts(part)%xml%nodes(d%paras(first)%node)%open_lo
+                hi = d%parts(part)%xml%nodes(d%paras(max(first, last))%node)%close_hi
+            else
+                lo = 1
+                hi = len(d%parts(part)%xml%text)
+            end if
+            call review_part(d, d%parts(part)%xml, accept, lo, hi, patches)
+            if (size(patches) == 0) cycle
+            call package_replace(d%pkg, d%parts(part)%name, xml_serialize(d%parts(part)%xml, outermost(patches)))
+            changed = .true.
+        end do
+        if (changed) call docx_reload(d, st)
+    end subroutine docx_review
+
+    subroutine review_part(d, x, accept, lo, hi, patches)
+        type(docx_t), intent(in) :: d
+        type(xml_doc_t), intent(in) :: x
+        logical, intent(in) :: accept
+        integer, intent(in) :: lo, hi
+        type(xml_patch_t), allocatable, intent(out) :: patches(:)
+        integer :: e, par, c, nxt
+        character(len=:), allocatable :: name, pre, keep
+        logical :: mark
+        allocate (patches(0))
+        do e = 1, x%n
+            if (x%nodes(e)%kind /= XML_ELEMENT .or. x%nodes(e)%ns /= d%w) cycle
+            if (x%nodes(e)%open_lo < lo .or. x%nodes(e)%close_hi > hi) cycle
+            name = xml_local(x, e)
+            par = x%nodes(e)%parent
+            mark = .false.
+            if (par > 0) then
+                if (xml_local(x, par) == "rPr" .and. x%nodes(par)%parent > 0) &
+                    mark = xml_local(x, x%nodes(par)%parent) == "pPr"
+            end if
+            select case (name)
+            case ("ins", "moveTo", "del", "moveFrom")
+                if (mark) then
+                    ! a paragraph mark: kept means the marker goes, removed
+                    ! means its paragraph joins the next one
+                    call whole(e)
+                    if (accept .eqv. (name == "del" .or. name == "moveFrom")) then
+                        c = x%nodes(x%nodes(par)%parent)%parent
+                        nxt = next_element(x, c)
+                        if (nxt > 0) then
+                            if (xml_local(x, nxt) == "p" .and. x%nodes(c)%close_lo /= x%nodes(c)%open_lo) &
+                                call push(patches, x%nodes(c)%close_lo, content_start(d, x, nxt) - 1, "")
+                        end if
+                    end if
+                else if (accept .eqv. (name == "ins" .or. name == "moveTo")) then
+                    call unwrap(e)
+                else
+                    call whole(e)
+                end if
+            case ("rPrChange", "pPrChange")
+                if (accept) then
+                    call whole(e)
+                else
+                    c = xml_child(x, e, d%w, name(1:3))
+                    pre = prefix(x, par)
+                    keep = ""
+                    if (c > 0) keep = children(x, c)
+                    if (name == "pPrChange") then
+                        c = xml_child(x, par, d%w, "rPr")
+                        if (c > 0) keep = keep // x%text(x%nodes(c)%open_lo:x%nodes(c)%close_hi)
+                        c = xml_child(x, par, d%w, "sectPr")
+                        if (c > 0) keep = keep // x%text(x%nodes(c)%open_lo:x%nodes(c)%close_hi)
+                    end if
+                    call push(patches, x%nodes(par)%open_lo, x%nodes(par)%close_hi, "<" // xml_name(x, par) // &
+                        ">" // keep // "</" // xml_name(x, par) // ">")
+                end if
+            case ("numberingChange", "tblPrChange", "tblGridChange", "trPrChange", "tcPrChange", &
+                "sectPrChange", "cellIns", "cellDel")
+                if (accept) call whole(e)
+            case ("delText", "delInstrText")
+                ! text of a deletion that is rejected becomes text again
+                if (.not. accept .and. x%nodes(e)%close_lo /= x%nodes(e)%open_lo) then
+                    pre = prefix(x, e)
+                    name = merge("t        ", "instrText", name == "delText")
+                    call push(patches, x%nodes(e)%open_lo, x%nodes(e)%close_hi, "<" // &
+                        qualified(pre, trim(name)) // ' xml:space="preserve">' // children(x, e) // "</" // &
+                        qualified(pre, trim(name)) // ">")
+                end if
+            end select
+        end do
+    contains
+        subroutine whole(n)
+            integer, intent(in) :: n
+            call push(patches, x%nodes(n)%open_lo, x%nodes(n)%close_hi, "")
+        end subroutine whole
+
+        subroutine unwrap(n)
+            integer, intent(in) :: n
+            if (x%nodes(n)%close_lo == x%nodes(n)%open_lo) then
+                call whole(n)
+            else
+                call push(patches, x%nodes(n)%open_lo, x%nodes(n)%open_hi, "")
+                call push(patches, x%nodes(n)%close_lo, x%nodes(n)%close_hi, "")
+            end if
+        end subroutine unwrap
+    end subroutine review_part
+
+    integer function next_element(x, e) result(n)
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: e
+        n = x%nodes(e)%next
+        do while (n > 0)
+            if (x%nodes(n)%kind == XML_ELEMENT) return
+            n = x%nodes(n)%next
+        end do
+    end function next_element
+
+    function outermost(patches) result(kept)
+        !! The patches that no other one encloses (it replaces their bytes).
+        type(xml_patch_t), intent(in) :: patches(:)
+        type(xml_patch_t), allocatable :: kept(:)
+        integer :: i, j
+        logical :: inside
+        allocate (kept(0))
+        do i = 1, size(patches)
+            inside = .false.
+            do j = 1, size(patches)
+                if (i == j .or. patches(j)%hi < patches(j)%lo) cycle
+                if (patches(j)%lo <= patches(i)%lo .and. patches(i)%hi <= patches(j)%hi .and. &
+                    (patches(j)%hi - patches(j)%lo > patches(i)%hi - patches(i)%lo .or. j < i)) then
+                    inside = .true.
+                    exit
+                end if
+            end do
+            if (.not. inside) call push_patch(kept, patches(i))
+        end do
+    end function outermost
 
     ! --- places ----------------------------------------------------------------
 

@@ -23,6 +23,7 @@ program test_fortooxml
     call check_lists()
     call check_edit()
     call check_format()
+    call check_track()
     call check_helpy()
     write (*, '(a, i0, a, i0, a)') "fortooxml: ", checked, " checks, ", failures, " failures"
     if (failures > 0) error stop 1
@@ -611,6 +612,61 @@ contains
             call check(run("cd " // dir // " && soffice --headless --convert-to txt formatted.docx > /dev/null " // &
                 "2>&1 && grep -q 'The field is strong' formatted.txt"), "LibreOffice opens the formatted document")
     end subroutine check_format
+
+    subroutine check_track()
+        !! Typing and deleting as tracked changes, deleting one's own
+        !! insertion, paragraph marks inserted and deleted, and the changes
+        !! rejected and accepted.
+        type(docx_t) :: d
+        type(status_t) :: st
+        integer, allocatable :: body(:)
+        integer :: k, first, n
+        character(*), parameter :: ORIGINAL = "The field is strong and steady, see the report."
+        call docx_open(sample(), d, st)
+        body = docx_body_paras(d)
+        k = body(2)
+        n = size(body)
+        first = d%paras(k)%first_run
+        call docx_insert(d, edit_place_t(k, first + 1, 0), "very ", st, author="Tester")
+        call check(st%ok() .and. d%runs(first + 1)%text == "very " .and. d%runs(first + 1)%change == CHANGE_INSERT &
+            .and. d%runs(first + 1)%author == "Tester", "typing as a tracked insertion")
+        call check(d%runs(first + 2)%text == "strong" .and. d%runs(first + 2)%change == CHANGE_NONE, &
+            "the run typed into keeps its text")
+        call docx_delete(d, edit_place_t(k, first + 1, 0), edit_place_t(k, first + 1, 5), st, author="Tester")
+        call check(st%ok() .and. d%runs(first + 1)%text == "strong", "deleting one's own insertion removes it")
+        call docx_delete(d, edit_place_t(k, first, 4), edit_place_t(k, first, 10), st, author="Tester")
+        call check(st%ok() .and. d%runs(first)%text == "The " .and. d%runs(first + 1)%text == "field " .and. &
+            d%runs(first + 1)%change == CHANGE_DELETE .and. d%runs(first + 2)%text == "is ", &
+            "deleting as a tracked deletion")
+        call docx_review(d, .false., 0, 0, st)
+        call check(st%ok() .and. docx_para_text(d, k) == ORIGINAL .and. all(d%runs(1:d%n_runs)%change == &
+            CHANGE_NONE), "a rejected deletion is text again")
+        call docx_delete(d, docx_place_at(d, k, 4), docx_place_at(d, k, 10), st, author="Tester")
+        call docx_review(d, .true., k, k, st)
+        call check(st%ok() .and. docx_para_text(d, k) == "The is strong and steady, see the report.", &
+            "an accepted deletion is gone")
+        call docx_split(d, edit_place_t(k, d%paras(k)%first_run, 3), st, author="Tester")
+        body = docx_body_paras(d)
+        call check(st%ok() .and. size(body) == n + 1 .and. index(d%parts(1)%xml%text, &
+            '<w:pPr><w:rPr><w:ins w:id=') > 0, "Enter as a tracked paragraph mark")
+        call docx_review(d, .false., 0, 0, st)
+        body = docx_body_paras(d)
+        call check(st%ok() .and. size(body) == n .and. docx_para_text(d, body(2)) == &
+            "The is strong and steady, see the report.", "a rejected paragraph mark joins the paragraphs")
+        k = body(2)
+        call docx_delete(d, edit_place_t(k, d%paras(k)%first_run + d%paras(k)%n_runs - 1, 1), &
+            edit_place_t(body(3), 0, 0), st, author="Tester")
+        body = docx_body_paras(d)
+        call check(st%ok() .and. size(body) == n, "a tracked deletion of a paragraph mark keeps the paragraphs")
+        call docx_review(d, .true., 0, 0, st)
+        body = docx_body_paras(d)
+        call check(st%ok() .and. size(body) == n - 1 .and. index(docx_para_text(d, body(2)), "report.Name") > 0, &
+            "an accepted deletion of a paragraph mark joins the paragraphs")
+        call docx_save(d, dir // "/tracked.docx", st)
+        if (run("command -v soffice > /dev/null")) &
+            call check(run("cd " // dir // " && soffice --headless --convert-to txt tracked.docx > /dev/null " // &
+                "2>&1 && grep -q 'report.Name' tracked.txt"), "LibreOffice opens the reviewed document")
+    end subroutine check_track
 
     function item(num, level) result(x)
         integer, intent(in) :: num, level
