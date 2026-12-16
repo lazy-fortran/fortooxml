@@ -457,6 +457,12 @@ contains
             '</w:r><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox><w:default w:val="1"/>' // &
             '</w:checkBox></w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMCHECKBOX </w:instrText>' // &
             '</w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>' // &
+            '<w:p><m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">' // &
+            '<m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den>' // &
+            '</m:f></m:oMath></m:oMathPara></w:p>' // &
+            '<w:p><w:r><w:t xml:space="preserve">so </w:t></w:r><m:oMath xmlns:m="http://schemas.' // &
+            'openxmlformats.org/officeDocument/2006/math"><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e>' // &
+            '<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath></w:p>' // &
             '</w:body></w:document>'))
         call zip_finish(z, bytes)
         call docx_open(bytes, d, st)
@@ -472,6 +478,14 @@ contains
             call check(r%rp%shade == int(z'FFFF00') .and. r%rp%spacing == 40, "run shading and spacing")
         end associate
         call check(docx_para_text(d, body(6)) == "abc" // utf8_encode(9746), "a checked form checkbox")
+        associate (r => d%runs(d%paras(body(7))%first_run))
+            call check(r%kind == RUN_MATH .and. r%display .and. r%text == "ab", "a display equation")
+            call check(d%math%nodes(d%math%nodes(r%math)%kids(1))%kind == M_FRAC, "its fraction")
+        end associate
+        associate (r => d%runs(d%paras(body(8))%first_run + 1))
+            call check(r%kind == RUN_MATH .and. .not. r%display .and. r%text == "x2", "an inline equation")
+            call check(d%math%nodes(d%math%nodes(r%math)%kids(1))%kind == M_SUP, "its superscript")
+        end associate
     end subroutine check_lists
 
     function item(num, level) result(x)
