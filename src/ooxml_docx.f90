@@ -119,6 +119,11 @@ module ooxml_docx
         integer :: last_block = 0      ! last body block of the section
         integer, allocatable :: header_blocks(:), footer_blocks(:)
         character(len=:), allocatable :: header_part, footer_part
+        ! w:titlePg: the section's first page shows the "first" header and
+        ! footer (none when the section has none of that type)
+        logical :: title_page = .false.
+        integer, allocatable :: first_header_blocks(:), first_footer_blocks(:)
+        character(len=:), allocatable :: first_header_part, first_footer_part
     end type section_t
 
     type, public :: part_t
@@ -183,6 +188,7 @@ module ooxml_docx
         ! Word's compatibility mode (15 for Word 2013 and later); before 15
         ! a table's left edge sits a cell margin left of its indent.
         integer :: compat = 12
+        integer :: default_tab = 720        ! twips between default tab stops
     end type docx_t
 
     public :: docx_open, docx_open_file, docx_para_text, docx_body_paras, docx_font, &
@@ -399,6 +405,11 @@ contains
         if (.not. st%ok()) return
         do k = 1, x%n
             if (x%nodes(k)%kind /= XML_ELEMENT) cycle
+            if (xml_local(x, k) == "defaultTabStop") then
+                v = twips(x, k, "val")
+                if (v /= UNSET .and. v > 0) d%default_tab = v
+                cycle
+            end if
             if (xml_local(x, k) /= "compatSetting") cycle
             if (xml_attr(x, k, "name") /= "compatibilityMode") cycle
             text = xml_attr(x, k, "val")
@@ -814,9 +825,14 @@ contains
                 if (twips(x, e, "space") /= UNSET) s%column_space = max(0, twips(x, e, "space"))
             end associate
         end if
-        allocate (s%header_blocks(0), s%footer_blocks(0))
+        allocate (s%header_blocks(0), s%footer_blocks(0), s%first_header_blocks(0), &
+            s%first_footer_blocks(0))
         s%header_part = ""
         s%footer_part = ""
+        s%first_header_part = ""
+        s%first_footer_part = ""
+        if (sect > 0) s%title_page = on_off(d%parts(part)%xml, xml_child(d%parts(part)%xml, sect, d%w, &
+            "titlePg")) == 1
         s%last_block = 0
         if (allocated(d%body)) s%last_block = size(d%body)
         n = size(d%sections)
@@ -839,12 +855,18 @@ contains
             associate (x => d%parts(part)%xml)
                 if (xml_is(x, c, d%w, "headerReference") .or. xml_is(x, c, d%w, "footerReference")) then
                     kind = xml_attr(x, c, "type", "default")
+                    target = rel_target(d, part, xml_attr(x, c, "id"))
                     if (kind == "default") then
-                        target = rel_target(d, part, xml_attr(x, c, "id"))
                         if (xml_local(x, c) == "headerReference") then
                             d%sections(k)%header_part = target
                         else
                             d%sections(k)%footer_part = target
+                        end if
+                    else if (kind == "first") then
+                        if (xml_local(x, c) == "headerReference") then
+                            d%sections(k)%first_header_part = target
+                        else
+                            d%sections(k)%first_footer_part = target
                         end if
                     end if
                 end if
@@ -854,26 +876,34 @@ contains
     end subroutine keep_sect
 
     subroutine load_header_footer(d, k)
+        !! The section's headers and footers; a section without a reference of
+        !! a kind goes on with the one of the section before, as in Word.
         type(docx_t), intent(inout) :: d
         integer, intent(in) :: k
-        type(status_t) :: st
-        integer :: j
-        if (len(d%sections(k)%header_part) > 0) then
-            call add_part(d, d%sections(k)%header_part, st)
-            if (st%ok()) then
-                j = d%n_parts
-                call parse_blocks(d, j, d%parts(j)%xml%root, d%sections(k)%header_blocks, &
-                    rprops_t(), pprops_t())
-            end if
+        if (k > 1) then
+            associate (s => d%sections(k), b => d%sections(k - 1))
+                if (len(s%header_part) == 0) s%header_part = b%header_part
+                if (len(s%footer_part) == 0) s%footer_part = b%footer_part
+                if (len(s%first_header_part) == 0) s%first_header_part = b%first_header_part
+                if (len(s%first_footer_part) == 0) s%first_footer_part = b%first_footer_part
+            end associate
         end if
-        if (len(d%sections(k)%footer_part) > 0) then
-            call add_part(d, d%sections(k)%footer_part, st)
-            if (st%ok()) then
-                j = d%n_parts
-                call parse_blocks(d, j, d%parts(j)%xml%root, d%sections(k)%footer_blocks, &
-                    rprops_t(), pprops_t())
-            end if
-        end if
+        call load(d%sections(k)%header_part, d%sections(k)%header_blocks)
+        call load(d%sections(k)%footer_part, d%sections(k)%footer_blocks)
+        call load(d%sections(k)%first_header_part, d%sections(k)%first_header_blocks)
+        call load(d%sections(k)%first_footer_part, d%sections(k)%first_footer_blocks)
+    contains
+        subroutine load(name, blocks)
+            character(*), intent(in) :: name
+            integer, allocatable, intent(inout) :: blocks(:)
+            type(status_t) :: st
+            integer :: j
+            if (len(name) == 0) return
+            call add_part(d, name, st)
+            if (.not. st%ok()) return
+            j = d%n_parts
+            call parse_blocks(d, j, d%parts(j)%xml%root, blocks, rprops_t(), pprops_t())
+        end subroutine load
     end subroutine load_header_footer
 
     ! --- paragraphs and runs ------------------------------------------------

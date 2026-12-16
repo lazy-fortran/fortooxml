@@ -17,6 +17,8 @@ module ooxml_props
     integer, parameter, public :: EDGE_TOP = 1, EDGE_LEFT = 2, EDGE_BOTTOM = 3, EDGE_RIGHT = 4, &
         EDGE_INSIDE_H = 5, EDGE_INSIDE_V = 6
     integer, parameter, public :: CELL_TOP = 0, CELL_CENTER = 1, CELL_BOTTOM = 2
+    integer, parameter, public :: TAB_LEFT = 1, TAB_CENTER = 2, TAB_RIGHT = 3, TAB_DECIMAL = 4, &
+        TAB_BAR = 5, TAB_CLEAR = 6, MAX_TABS = 32
 
     type, public :: border_t
         integer :: style = UNSET        ! BORDER_*
@@ -59,6 +61,10 @@ module ooxml_props
         integer :: widow_control = UNSET    ! Word keeps two lines together when unset
         ! w:pBdr: top, left, bottom, right and between (EDGE_INSIDE_H)
         type(border_t) :: border(5)
+        ! w:tabs: stops in twips from the text's left edge, sorted, with their
+        ! TAB_* kind; a clear stop removes one of the style beneath
+        integer :: n_tabs = 0
+        integer :: tab_pos(MAX_TABS) = 0, tab_kind(MAX_TABS) = 0
         integer :: contextual = UNSET
         integer :: outline = UNSET
         integer :: num_id = UNSET, ilvl = UNSET
@@ -117,6 +123,7 @@ contains
         p%keep_lines = pick(base%keep_lines, over%keep_lines)
         p%widow_control = pick(base%widow_control, over%widow_control)
         p%border = merge_border(base%border, over%border)
+        call merge_tabs(base, over, p)
         p%page_break_before = pick(base%page_break_before, over%page_break_before)
         p%contextual = pick(base%contextual, over%contextual)
         p%outline = pick(base%outline, over%outline)
@@ -124,6 +131,41 @@ contains
         p%ilvl = pick(base%ilvl, over%ilvl)
         p%style = merge(base%style, over%style, len_trim(over%style) == 0)
     end function merge_p
+
+    pure subroutine merge_tabs(base, over, p)
+        !! The stops of `base` with those of `over` added, replacing a stop at
+        !! the same place; clear stops of `over` remove them.
+        type(pprops_t), intent(in) :: base, over
+        type(pprops_t), intent(inout) :: p
+        integer :: k, j, n, pos(MAX_TABS), kind(MAX_TABS)
+        n = base%n_tabs
+        pos(1:n) = base%tab_pos(1:n)
+        kind(1:n) = base%tab_kind(1:n)
+        do k = 1, over%n_tabs
+            j = findloc(pos(1:n), over%tab_pos(k), 1)
+            if (j > 0) then
+                pos(j:n - 1) = pos(j + 1:n)
+                kind(j:n - 1) = kind(j + 1:n)
+                n = n - 1
+            end if
+            if (over%tab_kind(k) == TAB_CLEAR .or. n == MAX_TABS) cycle
+            j = n + 1
+            do while (j > 1)
+                if (pos(j - 1) <= over%tab_pos(k)) exit
+                pos(j) = pos(j - 1)
+                kind(j) = kind(j - 1)
+                j = j - 1
+            end do
+            pos(j) = over%tab_pos(k)
+            kind(j) = over%tab_kind(k)
+            n = n + 1
+        end do
+        p%n_tabs = n
+        p%tab_pos = 0
+        p%tab_kind = 0
+        p%tab_pos(1:n) = pos(1:n)
+        p%tab_kind(1:n) = kind(1:n)
+    end subroutine merge_tabs
 
     elemental type(border_t) function merge_border(base, over) result(b)
         type(border_t), intent(in) :: base, over
@@ -191,6 +233,41 @@ contains
             end do
         end if
     end function read_tcprops
+
+    subroutine read_tabs(doc, tabs, w, p)
+        !! `w:tab` stops in document order (merged and sorted by merge_tabs).
+        type(xml_doc_t), intent(in) :: doc
+        integer, intent(in) :: tabs, w
+        type(pprops_t), intent(inout) :: p
+        integer :: c, v
+        c = doc%nodes(tabs)%first
+        do while (c > 0 .and. p%n_tabs < MAX_TABS)
+            if (doc%nodes(c)%kind == XML_ELEMENT) then
+                if (xml_local(doc, c) == "tab") then
+                    v = twips(doc, c, "pos")
+                    if (v /= UNSET) then
+                        p%n_tabs = p%n_tabs + 1
+                        p%tab_pos(p%n_tabs) = v
+                        select case (xml_attr(doc, c, "val", "left"))
+                        case ("center")
+                            p%tab_kind(p%n_tabs) = TAB_CENTER
+                        case ("right", "end")
+                            p%tab_kind(p%n_tabs) = TAB_RIGHT
+                        case ("decimal")
+                            p%tab_kind(p%n_tabs) = TAB_DECIMAL
+                        case ("bar")
+                            p%tab_kind(p%n_tabs) = TAB_BAR
+                        case ("clear")
+                            p%tab_kind(p%n_tabs) = TAB_CLEAR
+                        case default
+                            p%tab_kind(p%n_tabs) = TAB_LEFT
+                        end select
+                    end if
+                end if
+            end if
+            c = doc%nodes(c)%next
+        end do
+    end subroutine read_tabs
 
     type(border_t) function read_border(doc, c) result(b)
         type(xml_doc_t), intent(in) :: doc
@@ -352,6 +429,8 @@ contains
         p%keep_next = on_off(doc, xml_child(doc, ppr, w, "keepNext"))
         p%keep_lines = on_off(doc, xml_child(doc, ppr, w, "keepLines"))
         p%widow_control = on_off(doc, xml_child(doc, ppr, w, "widowControl"))
+        c = xml_child(doc, ppr, w, "tabs")
+        if (c > 0) call read_tabs(doc, c, w, p)
         c = xml_child(doc, ppr, w, "pBdr")
         if (c > 0) then
             block
