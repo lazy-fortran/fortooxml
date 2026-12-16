@@ -13,7 +13,7 @@ module ooxml_docx
     use ooxml_package, only: package_t, package_open, package_part, package_rels, package_main, rel_t, &
         REL_STYLES, REL_SETTINGS, REL_FONT_TABLE, REL_FOOTNOTES, REL_ENDNOTES, REL_NUMBERING, REL_THEME, REL_HEADER, REL_FOOTER, REL_HYPERLINK, REL_IMAGE
     use ooxml_props, only: rprops_t, pprops_t, tcprops_t, merge_r, merge_p, merge_tc, read_rprops, &
-        read_pprops, read_tcprops, border_t, UNSET, twips, hex_color, on_off, EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, &
+        read_pprops, read_tcprops, border_t, read_border_of, UNSET, twips, hex_color, on_off, EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, &
         EDGE_RIGHT, EDGE_INSIDE_H, EDGE_INSIDE_V
     implicit none
     private
@@ -154,6 +154,13 @@ module ooxml_docx
         logical :: title_page = .false.
         integer, allocatable :: first_header_blocks(:), first_footer_blocks(:)
         character(len=:), allocatable :: first_header_part, first_footer_part
+        ! headers and footers of even pages, when the settings ask for them
+        integer, allocatable :: even_header_blocks(:), even_footer_blocks(:)
+        character(len=:), allocatable :: even_header_part, even_footer_part
+        ! w:pgBorders: top, left, bottom, right, measured from the page's edge
+        ! (`border_from_text` false) or from the text
+        type(border_t) :: page_border(4)
+        logical :: border_from_text = .false.
     end type section_t
 
     type, public :: part_t
@@ -234,6 +241,7 @@ module ooxml_docx
         ! a table's left edge sits a cell margin left of its indent.
         integer :: compat = 12
         integer :: default_tab = 720        ! twips between default tab stops
+        logical :: even_odd = .false.       ! w:evenAndOddHeaders
         ! the outermost field being read: its code, the kind of its result,
         ! and whether a result run was seen
         character(len=:), allocatable :: field_code
@@ -478,6 +486,7 @@ contains
         if (.not. st%ok()) return
         do k = 1, x%n
             if (x%nodes(k)%kind /= XML_ELEMENT) cycle
+            if (xml_local(x, k) == "evenAndOddHeaders") d%even_odd = on_off(x, k) == 1
             if (xml_local(x, k) == "defaultTabStop") then
                 v = twips(x, k, "val")
                 if (v /= UNSET .and. v > 0) d%default_tab = v
@@ -931,6 +940,11 @@ contains
                 if (twips(x, e, "footer") /= UNSET) s%footer = twips(x, e, "footer")
                 e = xml_child(x, sect, d%w, "type")
                 if (e > 0) s%start = xml_attr(x, e, "val", "nextPage")
+                e = xml_child(x, sect, d%w, "pgBorders")
+                if (e > 0) then
+                    s%page_border = page_borders(x, e, d%w)
+                    s%border_from_text = xml_attr(x, e, "offsetFrom") == "text"
+                end if
                 e = xml_child(x, sect, d%w, "pgNumType")
                 if (e > 0) then
                     s%page_start = twips(x, e, "start")
@@ -942,7 +956,9 @@ contains
             end associate
         end if
         allocate (s%header_blocks(0), s%footer_blocks(0), s%first_header_blocks(0), &
-            s%first_footer_blocks(0))
+            s%first_footer_blocks(0), s%even_header_blocks(0), s%even_footer_blocks(0))
+        s%even_header_part = ""
+        s%even_footer_part = ""
         s%header_part = ""
         s%footer_part = ""
         s%first_header_part = ""
@@ -958,6 +974,19 @@ contains
         call move_alloc(grown, d%sections)
         call keep_sect(d, n + 1, part, sect)
     end subroutine add_section
+
+    function page_borders(x, e, w) result(b)
+        !! top, left, bottom, right of w:pgBorders.
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: e, w
+        type(border_t) :: b(4)
+        character(*), parameter :: SIDES(4) = [character(6) :: "top", "left", "bottom", "right"]
+        integer :: k, c
+        do k = 1, 4
+            c = xml_child(x, e, w, trim(SIDES(k)))
+            if (c > 0) b(k) = read_border_of(x, c)
+        end do
+    end function page_borders
 
     subroutine keep_sect(d, k, part, sect)
         !! Header and footer references of a section, read once all styles are known.
@@ -984,6 +1013,12 @@ contains
                         else
                             d%sections(k)%first_footer_part = target
                         end if
+                    else if (kind == "even") then
+                        if (xml_local(x, c) == "headerReference") then
+                            d%sections(k)%even_header_part = target
+                        else
+                            d%sections(k)%even_footer_part = target
+                        end if
                     end if
                 end if
             end associate
@@ -1002,12 +1037,16 @@ contains
                 if (len(s%footer_part) == 0) s%footer_part = b%footer_part
                 if (len(s%first_header_part) == 0) s%first_header_part = b%first_header_part
                 if (len(s%first_footer_part) == 0) s%first_footer_part = b%first_footer_part
+                if (len(s%even_header_part) == 0) s%even_header_part = b%even_header_part
+                if (len(s%even_footer_part) == 0) s%even_footer_part = b%even_footer_part
             end associate
         end if
         call load(d%sections(k)%header_part, d%sections(k)%header_blocks)
         call load(d%sections(k)%footer_part, d%sections(k)%footer_blocks)
         call load(d%sections(k)%first_header_part, d%sections(k)%first_header_blocks)
         call load(d%sections(k)%first_footer_part, d%sections(k)%first_footer_blocks)
+        call load(d%sections(k)%even_header_part, d%sections(k)%even_header_blocks)
+        call load(d%sections(k)%even_footer_part, d%sections(k)%even_footer_blocks)
     contains
         subroutine load(name, blocks)
             character(*), intent(in) :: name
