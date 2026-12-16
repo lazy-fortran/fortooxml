@@ -58,6 +58,9 @@ module ooxml_docx
         integer, allocatable :: blocks(:)
         integer :: box_node = 0, box_part = 0
         integer :: note = 0                 ! a footnote or endnote reference: its note
+        ! pictures: the cropped share of each edge (left, top, right, bottom)
+        ! in thousandths of a percent, from a:srcRect
+        integer :: crop(4) = 0
     end type run_t
 
     type, public :: note_t
@@ -1314,8 +1317,35 @@ contains
                 d%runs(d%n_runs)%cx = big_attr(x, ext, "cx")
                 d%runs(d%n_runs)%cy = big_attr(x, ext, "cy")
             end if
+            call picture_frame(d, x, holder, d%runs(d%n_runs))
         end associate
     end subroutine parse_drawing
+
+    subroutine picture_frame(d, x, holder, run)
+        !! A picture's crop (a:srcRect) and outline (pic:spPr/a:ln).
+        type(docx_t), intent(in) :: d
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: holder
+        type(run_t), intent(inout) :: run
+        character(*), parameter :: SIDES(4) = [character(1) :: "l", "t", "r", "b"]
+        integer :: e, k, ln, fill
+        e = first_named(x, holder, "srcRect")
+        if (e > 0) then
+            do k = 1, 4
+                if (xml_has_attr(x, e, SIDES(k))) run%crop(k) = int(big_attr(x, e, SIDES(k)))
+            end do
+        end if
+        e = first_named(x, holder, "spPr")
+        if (e == 0) return
+        ln = direct_named(x, e, "ln")
+        if (ln == 0) return
+        if (direct_named(x, ln, "noFill") > 0) return
+        fill = direct_named(x, ln, "solidFill")
+        if (fill == 0) return
+        run%line = color_of(d, x, fill)
+        run%line_w = big_attr(x, ln, "w")
+        if (run%line_w == 0) run%line_w = 9525
+    end subroutine picture_frame
 
     subroutine shape_box(d, part, holder, ext, rp, r, link)
         !! A DrawingML shape (wps:wsp) as a box run: its extent, position,

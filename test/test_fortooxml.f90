@@ -255,7 +255,9 @@ contains
             '</wp:posOffset></wp:positionV><wp:extent cx="914400" cy="457200"/><wp:wrapTopAndBottom/>' // &
             '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData>' // &
             '<a:blip r:embed="rIdX" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/' // &
-            'relationships"/></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>' // &
+            'relationships"/><a:srcRect l="10000" b="25000"/><a:spPr><a:ln w="25400"><a:solidFill>' // &
+            '<a:srgbClr val="0000FF"/></a:solidFill></a:ln></a:spPr>' // &
+            '</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>' // &
             '<w:p><w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/' // &
             '2006/wordprocessingDrawing"><wp:positionH relativeFrom="margin"><wp:posOffset>127000' // &
             '</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0' // &
@@ -365,6 +367,8 @@ contains
             trim(d%runs(k)%h_align) == "right" .and. trim(d%runs(k)%v_rel) == "paragraph" .and. &
             d%runs(k)%v_off == 12700 .and. trim(d%runs(k)%wrap) == "topAndBottom" .and. d%runs(k)%behind, &
             "anchored picture: position, wrapping and stacking")
+        call check(all(d%runs(k)%crop == [10000, 0, 0, 25000]) .and. d%runs(k)%line == int(z'0000FF') &
+            .and. d%runs(k)%line_w == 25400, "a picture's crop and outline")
     end subroutine check_table_style
 
     integer function body_para_from_end(d, nth) result(k)
