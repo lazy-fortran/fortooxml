@@ -46,6 +46,9 @@ module ooxml_docx
         character(len=16) :: wrap = "none"
         integer(int64) :: h_off = 0, v_off = 0
         logical :: behind = .false.
+        ! The result of a field that layout computes: "page", "numpages",
+        ! "sectionpages", else "".
+        character(len=12) :: field = ""
     end type run_t
 
     type, public :: para_t
@@ -116,6 +119,9 @@ module ooxml_docx
         ! "oddPage", "nextColumn"), its columns and the space between them.
         character(len=16) :: start = "nextPage"
         integer :: columns = 1, column_space = 720
+        ! w:pgNumType: the first page number (UNSET: go on) and its format
+        integer :: page_start = UNSET
+        character(len=16) :: page_format = "decimal"
         integer :: last_block = 0      ! last body block of the section
         integer, allocatable :: header_blocks(:), footer_blocks(:)
         character(len=:), allocatable :: header_part, footer_part
@@ -189,6 +195,11 @@ module ooxml_docx
         ! a table's left edge sits a cell margin left of its indent.
         integer :: compat = 12
         integer :: default_tab = 720        ! twips between default tab stops
+        ! the outermost field being read: its code, the kind of its result,
+        ! and whether a result run was seen
+        character(len=:), allocatable :: field_code
+        character(len=12) :: field_kind = ""
+        logical :: field_result = .false.
     end type docx_t
 
     public :: docx_open, docx_open_file, docx_para_text, docx_body_paras, docx_font, &
@@ -820,6 +831,11 @@ contains
                 if (twips(x, e, "footer") /= UNSET) s%footer = twips(x, e, "footer")
                 e = xml_child(x, sect, d%w, "type")
                 if (e > 0) s%start = xml_attr(x, e, "val", "nextPage")
+                e = xml_child(x, sect, d%w, "pgNumType")
+                if (e > 0) then
+                    s%page_start = twips(x, e, "start")
+                    s%page_format = xml_attr(x, e, "fmt", "decimal")
+                end if
                 e = xml_child(x, sect, d%w, "cols")
                 if (twips(x, e, "num") /= UNSET) s%columns = max(1, twips(x, e, "num"))
                 if (twips(x, e, "space") /= UNSET) s%column_space = max(0, twips(x, e, "space"))
@@ -1008,8 +1024,15 @@ contains
                     else if (xml_is(x, c, d%w, "sdt")) then
                         e = xml_child(x, c, d%w, "sdtContent")
                         if (e > 0) call parse_inline(d, part, e, base, link, field_depth, field_hidden)
+                    else if (xml_is(x, c, d%w, "fldSimple")) then
+                        d%field_kind = computed_field(xml_attr(x, c, "instr"))
+                        d%field_result = .false.
+                        call parse_inline(d, part, c, base, link, field_depth, field_hidden)
+                        if (len_trim(d%field_kind) > 0 .and. .not. d%field_result) &
+                            call add_run(d, RUN_TEXT, "1", base, part, c, link)
+                        d%field_kind = ""
                     else if (xml_is(x, c, d%w, "ins") .or. xml_is(x, c, d%w, "smartTag") .or. &
-                        xml_is(x, c, d%w, "customXml") .or. xml_is(x, c, d%w, "fldSimple") .or. &
+                        xml_is(x, c, d%w, "customXml") .or. &
                         xml_is(x, c, d%w, "moveTo") .or. xml_is(x, c, d%w, "dir") .or. &
                         xml_is(x, c, d%w, "bdo")) then
                         call parse_inline(d, part, c, base, link, field_depth, field_hidden)
@@ -1050,15 +1073,31 @@ contains
                         kind = xml_attr(x, c, "fldCharType")
                         if (kind == "begin") then
                             call flush()
+                            if (field_depth == 0) then
+                                d%field_code = ""
+                                d%field_kind = ""
+                                d%field_result = .false.
+                            end if
                             field_depth = field_depth + 1
                             field_hidden = field_hidden + 1
                         else if (kind == "separate") then
                             if (field_hidden > 0) field_hidden = field_hidden - 1
+                            if (field_depth == 1) d%field_kind = computed_field(d%field_code)
                         else if (kind == "end") then
                             call flush()
+                            if (field_depth == 1) then
+                                ! a page field without a stored result shows its value
+                                if (len_trim(d%field_kind) == 0) d%field_kind = computed_field(d%field_code)
+                                if (len_trim(d%field_kind) > 0 .and. .not. d%field_result) &
+                                    call add_run(d, RUN_TEXT, "1", rp, part, r, link)
+                                d%field_kind = ""
+                            end if
                             if (field_depth > 0) field_depth = field_depth - 1
                             field_hidden = min(field_hidden, field_depth)
                         end if
+                    else if (xml_is(x, c, d%w, "instrText")) then
+                        if (field_depth == 1 .and. allocated(d%field_code)) &
+                            d%field_code = d%field_code // xml_content(x, c)
                     else if (field_hidden > 0 .or. rp%vanish == 1) then
                         continue
                     else if (xml_is(x, c, d%w, "t")) then
@@ -1270,7 +1309,35 @@ contains
         d%runs(d%n_runs)%text = text
         d%runs(d%n_runs)%link = link
         d%runs(d%n_runs)%image = ""
+        if (kind == RUN_TEXT .and. len_trim(d%field_kind) > 0) then
+            d%runs(d%n_runs)%field = d%field_kind
+            d%field_result = .true.
+        end if
     end subroutine add_run
+
+    function computed_field(code) result(kind)
+        !! The kind of a field whose value layout computes, from its code.
+        character(*), intent(in) :: code
+        character(len=12) :: kind
+        character(len=:), allocatable :: word
+        integer :: k
+        word = adjustl(code)
+        k = index(word, " ")
+        if (k > 0) word = word(:k - 1)
+        do k = 1, len(word)
+            if (word(k:k) >= "a" .and. word(k:k) <= "z") word(k:k) = achar(iachar(word(k:k)) - 32)
+        end do
+        select case (word)
+        case ("PAGE")
+            kind = "page"
+        case ("NUMPAGES")
+            kind = "numpages"
+        case ("SECTIONPAGES")
+            kind = "sectionpages"
+        case default
+            kind = ""
+        end select
+    end function computed_field
 
     ! --- tables -------------------------------------------------------------
 
