@@ -49,6 +49,7 @@ module ooxml_props
         ! and an East Asian font set (w:rFonts w:eastAsia or w:eastAsiaTheme):
         ! together they make Word break lines by East Asian rules
         integer :: cjk_lang = UNSET, cjk_font = UNSET
+        character(len=16) :: lang = ""      ! w:lang w:val, as "de-AT", "" unset
         character(len=64) :: font = ""      ! family, "" unset
         character(len=16) :: font_theme = ""
         character(len=64) :: style = ""
@@ -60,6 +61,7 @@ module ooxml_props
         integer :: space_before = UNSET, space_after = UNSET
         integer :: line = UNSET, line_rule = UNSET   ! auto: 240ths of a line
         integer :: keep_next = UNSET, keep_lines = UNSET, page_break_before = UNSET
+        integer :: no_hyphens = UNSET    ! w:suppressAutoHyphens
         integer :: widow_control = UNSET    ! Word keeps two lines together when unset
         ! w:pBdr: top, left, bottom, right and between (EDGE_INSIDE_H)
         type(border_t) :: border(5)
@@ -111,6 +113,7 @@ contains
             r%font_theme = base%font_theme
         end if
         r%style = merge(base%style, over%style, len_trim(over%style) == 0)
+        r%lang = merge(base%lang, over%lang, len_trim(over%lang) == 0)
     end function merge_r
 
     elemental type(pprops_t) function merge_p(base, over) result(p)
@@ -125,6 +128,7 @@ contains
         p%line_rule = pick(base%line_rule, over%line_rule)
         p%keep_next = pick(base%keep_next, over%keep_next)
         p%keep_lines = pick(base%keep_lines, over%keep_lines)
+        p%no_hyphens = pick(base%no_hyphens, over%no_hyphens)
         p%widow_control = pick(base%widow_control, over%widow_control)
         p%border = merge_border(base%border, over%border)
         call merge_tabs(base, over, p)
@@ -382,6 +386,7 @@ contains
         end if
         c = xml_child(doc, rpr, w, "lang")
         if (c > 0) then
+            if (xml_has_attr(doc, c, "val")) r%lang = xml_attr(doc, c, "val")
             if (xml_has_attr(doc, c, "eastAsia")) then
                 v = xml_attr(doc, c, "eastAsia")
                 r%cjk_lang = 0
@@ -442,6 +447,7 @@ contains
         end if
         p%keep_next = on_off(doc, xml_child(doc, ppr, w, "keepNext"))
         p%keep_lines = on_off(doc, xml_child(doc, ppr, w, "keepLines"))
+        p%no_hyphens = on_off(doc, xml_child(doc, ppr, w, "suppressAutoHyphens"))
         p%widow_control = on_off(doc, xml_child(doc, ppr, w, "widowControl"))
         c = xml_child(doc, ppr, w, "tabs")
         if (c > 0) call read_tabs(doc, c, w, p)
