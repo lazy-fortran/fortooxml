@@ -191,7 +191,7 @@ contains
     subroutine check_table_style()
         !! A table as pandoc writes it: style "Table" draws only the line under
         !! the first row (a conditional format), 100 % width, a grid narrower
-        !! than the text, no page size, no compatibility mode.
+        !! than the text, no page size (A4), no compatibility mode.
         use fortstd, only: str_to_bytes
         use fortzip, only: zip_writer_t, zip_add, zip_finish
         character(*), parameter :: NSW = 'xmlns:w="http://schemas.openxmlformats.org/' // &
@@ -258,8 +258,8 @@ contains
             k = d%blocks(t%rows(2)%cells(1)%blocks(1))%index
             call check(d%runs(d%paras(k)%first_run)%rp%bold /= 1, "other rows not bold")
         end associate
-        call check(d%sections(1)%page_w == 12240 .and. d%sections(1)%page_h == 15840, &
-            "Letter without a page size")
+        call check(d%sections(1)%page_w == 11906 .and. d%sections(1)%page_h == 16838, &
+            "A4 without a page size")
         call check(d%compat == 12, "compatibility mode before Word 2013 without settings")
     end subroutine check_table_style
 

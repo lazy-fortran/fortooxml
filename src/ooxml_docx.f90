@@ -99,8 +99,8 @@ module ooxml_docx
     end type block_t
 
     type, public :: section_t
-        ! Letter, as Word and LibreOffice assume without w:pgSz.
-        integer :: page_w = 12240, page_h = 15840
+        ! A4 without w:pgSz, the European default.
+        integer :: page_w = 11906, page_h = 16838
         integer :: top = 1440, bottom = 1440, left = 1440, right = 1440
         integer :: header = 708, footer = 708
         integer :: last_block = 0      ! last body block of the section
