@@ -219,7 +219,12 @@ contains
         call zip_add(z, "word/_rels/document.xml.rels", str_to_bytes('<?xml version="1.0"?>' // &
             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
             '<Relationship Id="rId1" Type="' // RELS // 'styles" Target="styles.xml"/>' // &
+            '<Relationship Id="rId2" Type="' // RELS // 'fontTable" Target="fontTable.xml"/>' // &
             '</Relationships>'))
+        call zip_add(z, "word/fontTable.xml", str_to_bytes('<?xml version="1.0"?><w:fonts ' // NSW // &
+            '><w:font w:name="Times Roman"><w:altName w:val="Times New Roman"/><w:family ' // &
+            'w:val="roman"/></w:font><w:font w:name="Helv"><w:family w:val="swiss"/></w:font>' // &
+            '</w:fonts>'))
         call zip_add(z, "word/styles.xml", str_to_bytes('<?xml version="1.0"?><w:styles ' // NSW // '>' // &
             '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:eastAsiaTheme="minorEastAsia"/>' // &
             '<w:lang w:val="en-US" w:eastAsia="zh-CN"/></w:rPr></w:rPrDefault></w:docDefaults>' // &
@@ -233,7 +238,9 @@ contains
             'w:w="5000"/><w:tblLayout w:type="fixed"/><w:tblLook w:firstRow="1" w:val="0000"/>' // &
             '</w:tblPr><w:tblGrid><w:gridCol w:w="1980"/><w:gridCol w:w="1980"/></w:tblGrid>' // &
             row // row // row // '</w:tbl>' // &
-            '<w:p><w:pPr><w:rPr><w:sz w:val="40"/></w:rPr><w:sectPr><w:type w:val="nextPage"/>' // &
+            '<w:p><w:pPr><w:pBdr><w:top w:val="single" w:sz="8" w:space="4"/><w:between ' // &
+            'w:val="double" w:sz="4" w:space="1"/></w:pBdr>' // &
+            '<w:rPr><w:sz w:val="40"/></w:rPr><w:sectPr><w:type w:val="nextPage"/>' // &
             '</w:sectPr></w:pPr></w:p>' // &
             '<w:p><w:r><w:drawing><wp:anchor behindDoc="1" xmlns:wp="http://schemas.openxmlformats.org/' // &
             'drawingml/2006/wordprocessingDrawing"><wp:positionH relativeFrom="page"><wp:align>right' // &
@@ -287,6 +294,12 @@ contains
         k = d%n_paras - 1
         call check(d%paras(k)%mark%size == 40 .and. d%paras(k)%n_runs == 0, &
             "an empty paragraph's mark keeps its own size")
+        call check(d%paras(k)%pp%border(1)%style == BORDER_SINGLE .and. d%paras(k)%pp%border(1)%size == 8 &
+            .and. d%paras(k)%pp%border(1)%space == 4 .and. d%paras(k)%pp%border(5)%style == BORDER_DOUBLE &
+            .and. d%paras(k)%pp%border(3)%style == UNSET, "paragraph borders with their spacing")
+        call check(docx_font_alternative(d, "Times Roman") == "Times New Roman" .and. &
+            docx_font_alternative(d, "Helv") == "Arial" .and. docx_font_alternative(d, "Other") == "", &
+            "font alternatives from the font table")
         k = d%paras(d%n_paras)%first_run
         call check(d%runs(k)%floating .and. trim(d%runs(k)%h_rel) == "page" .and. &
             trim(d%runs(k)%h_align) == "right" .and. trim(d%runs(k)%v_rel) == "paragraph" .and. &

@@ -11,7 +11,7 @@ module ooxml_docx
     use ooxml_xml, only: xml_doc_t, xml_parse, xml_child, xml_next, xml_attr, xml_local, xml_is, &
         xml_content, xml_ns_number, xml_has_attr, XML_ELEMENT
     use ooxml_package, only: package_t, package_open, package_part, package_rels, package_main, rel_t, &
-        REL_STYLES, REL_SETTINGS, REL_NUMBERING, REL_THEME, REL_HEADER, REL_FOOTER, REL_HYPERLINK, REL_IMAGE
+        REL_STYLES, REL_SETTINGS, REL_FONT_TABLE, REL_NUMBERING, REL_THEME, REL_HEADER, REL_FOOTER, REL_HYPERLINK, REL_IMAGE
     use ooxml_props, only: rprops_t, pprops_t, tcprops_t, merge_r, merge_p, merge_tc, read_rprops, &
         read_pprops, read_tcprops, border_t, UNSET, twips, hex_color, on_off, EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, &
         EDGE_RIGHT, EDGE_INSIDE_H, EDGE_INSIDE_V
@@ -176,13 +176,17 @@ module ooxml_docx
         type(abstract_t), allocatable :: abstracts(:)
         type(num_t), allocatable :: nums(:)
         character(len=64) :: major_font = "", minor_font = ""
+        ! The font table: names with their alternative name and family class
+        ! ("roman", "swiss", "modern", "script", "decorative", "auto").
+        character(len=64), allocatable :: font_names(:), font_alts(:), font_classes(:)
         integer :: w = 0, mc = 0, footnote_count = 0
         ! Word's compatibility mode (15 for Word 2013 and later); before 15
         ! a table's left edge sits a cell margin left of its indent.
         integer :: compat = 12
     end type docx_t
 
-    public :: docx_open, docx_open_file, docx_para_text, docx_body_paras, docx_font
+    public :: docx_open, docx_open_file, docx_para_text, docx_body_paras, docx_font, &
+        docx_font_alternative
 
 contains
 
@@ -221,6 +225,7 @@ contains
             return
         end if
         call load_theme(d)
+        call load_font_table(d)
         call load_settings(d)
         call load_styles(d)
         call load_numbering(d)
@@ -313,6 +318,71 @@ contains
             end select
         end do
     end subroutine load_theme
+
+    subroutine load_font_table(d)
+        type(docx_t), intent(inout) :: d
+        type(xml_doc_t) :: x
+        character(len=:), allocatable :: name, text
+        type(status_t) :: st
+        integer :: c, e, n, w
+        allocate (d%font_names(0), d%font_alts(0), d%font_classes(0))
+        name = rel_target(d, 1, "", REL_FONT_TABLE)
+        if (len(name) == 0) return
+        call package_part(d%pkg, name, text, st)
+        if (.not. st%ok()) return
+        call xml_parse(text, x, st)
+        if (.not. st%ok()) return
+        w = xml_ns_number(x, NS_W)
+        if (w == 0) w = xml_ns_number(x, NS_W_STRICT)
+        n = 0
+        c = x%nodes(x%root)%first
+        do while (c > 0)
+            if (xml_is(x, c, w, "font")) n = n + 1
+            c = xml_next(x, c)
+        end do
+        deallocate (d%font_names, d%font_alts, d%font_classes)
+        allocate (d%font_names(n), d%font_alts(n), d%font_classes(n))
+        n = 0
+        c = x%nodes(x%root)%first
+        do while (c > 0)
+            if (xml_is(x, c, w, "font")) then
+                n = n + 1
+                d%font_names(n) = xml_attr(x, c, "name")
+                d%font_alts(n) = ""
+                d%font_classes(n) = ""
+                e = xml_child(x, c, w, "altName")
+                if (e > 0) d%font_alts(n) = xml_attr(x, e, "val")
+                e = xml_child(x, c, w, "family")
+                if (e > 0) d%font_classes(n) = xml_attr(x, e, "val")
+            end if
+            c = xml_next(x, c)
+        end do
+    end subroutine load_font_table
+
+    function docx_font_alternative(d, family) result(alt)
+        !! What Word draws when `family` is not installed: the font table's
+        !! alternative name, else the standard font of its family class, else "".
+        type(docx_t), intent(in) :: d
+        character(*), intent(in) :: family
+        character(len=:), allocatable :: alt
+        integer :: k
+        alt = ""
+        if (.not. allocated(d%font_names)) return
+        do k = 1, size(d%font_names)
+            if (trim(d%font_names(k)) /= family) cycle
+            alt = trim(d%font_alts(k))
+            if (len(alt) > 0) return
+            select case (trim(d%font_classes(k)))
+            case ("roman")
+                alt = "Times New Roman"
+            case ("swiss")
+                alt = "Arial"
+            case ("modern")
+                alt = "Courier New"
+            end select
+            return
+        end do
+    end function docx_font_alternative
 
     subroutine load_settings(d)
         !! The compatibility mode of `w:compat/w:compatSetting`.
