@@ -1178,9 +1178,10 @@ contains
                 d%paras(k)%label = list_label(d, num, abs, max(0, d%paras(k)%pp%ilvl))
                 d%paras(k)%label_suffix = lv%suffix
                 d%paras(k)%label_jc = lv%jc
-                d%paras(k)%label_rp = merge_r(srp, lv%rp)
+                ! the number in the paragraph mark's formatting, as Word draws it
+                d%paras(k)%label_rp = merge_r(d%paras(k)%mark, lv%rp)
                 if (index(lv%rp%font, "Symbol") > 0 .or. index(lv%rp%font, "Wingdings") > 0) &
-                    d%paras(k)%label_rp%font = srp%font
+                    d%paras(k)%label_rp%font = d%paras(k)%mark%font
             end associate
         end if
         d%paras(k)%level = heading_level(d, d%paras(k)%pp)
