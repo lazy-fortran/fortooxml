@@ -58,6 +58,8 @@ module ooxml_docx
         integer, allocatable :: blocks(:)
         integer :: box_node = 0, box_part = 0
         integer :: note = 0                 ! a footnote or endnote reference: its note
+        ! a shape of a group: its offset in EMU from the group's place
+        integer(int64) :: dx = 0, dy = 0
         ! pictures: the cropped share of each edge (left, top, right, bottom)
         ! in thousandths of a percent, from a:srcRect
         integer :: crop(4) = 0
@@ -1348,33 +1350,85 @@ contains
     end subroutine picture_frame
 
     subroutine shape_box(d, part, holder, ext, rp, r, link)
-        !! A DrawingML shape (wps:wsp) as a box run: its extent, position,
-        !! fill, outline, insets and text box.
+        !! DrawingML shapes (wps:wsp) as box runs: a single shape, or each
+        !! shape of a group (wpg:wgp) at its place in the group, scaled from
+        !! the group's child coordinates to its extent.
         type(docx_t), intent(inout) :: d
         integer, intent(in) :: part, holder, ext, r
         type(rprops_t), intent(in) :: rp
         character(*), intent(in) :: link
-        integer :: k, wsp, sppr, txbx, body, e
+        integer :: k, grp, gsp, xf, e, c
+        integer(int64) :: off(2), size(2), choff(2), chext(2), gext(2), cx, cy
+        real :: sx, sy
         associate (x => d%parts(part)%xml)
-            wsp = 0
-            do k = holder, x%n
-                if (k > holder .and. .not. inside(x, k, holder)) exit
-                if (x%nodes(k)%kind /= XML_ELEMENT) cycle
-                if (xml_local(x, k) == "wsp") then
-                    wsp = k
-                    exit
+            gext = 0
+            if (ext > 0) gext = [big_attr(x, ext, "cx"), big_attr(x, ext, "cy")]
+            grp = first_named(x, holder, "wgp")
+            if (grp == 0) then
+                k = first_named(x, holder, "wsp")
+                if (k > 0) call one_shape(d, part, holder, k, [0_int64, 0_int64], gext, rp, r, link)
+                return
+            end if
+            ! the group's child space
+            choff = 0
+            chext = gext
+            gsp = direct_named(x, grp, "grpSpPr")
+            if (gsp > 0) then
+                xf = direct_named(x, gsp, "xfrm")
+                if (xf > 0) then
+                    e = direct_named(x, xf, "chOff")
+                    if (e > 0) choff = [big_attr(x, e, "x"), big_attr(x, e, "y")]
+                    e = direct_named(x, xf, "chExt")
+                    if (e > 0) chext = [big_attr(x, e, "cx"), big_attr(x, e, "cy")]
                 end if
+            end if
+            sx = 1.0
+            sy = 1.0
+            if (chext(1) > 0) sx = real(gext(1)) / real(chext(1))
+            if (chext(2) > 0) sy = real(gext(2)) / real(chext(2))
+            c = x%nodes(grp)%first
+            do while (c > 0)
+                if (x%nodes(c)%kind == XML_ELEMENT) then
+                    if (xml_local(x, c) == "wsp") then
+                        off = 0
+                        size = 0
+                        xf = first_named(x, c, "xfrm")
+                        if (xf > 0) then
+                            e = direct_named(x, xf, "off")
+                            if (e > 0) off = [big_attr(x, e, "x"), big_attr(x, e, "y")]
+                            e = direct_named(x, xf, "ext")
+                            if (e > 0) size = [big_attr(x, e, "cx"), big_attr(x, e, "cy")]
+                        end if
+                        cx = nint(real(size(1)) * sx, int64)
+                        cy = nint(real(size(2)) * sy, int64)
+                        call one_shape(d, part, holder, c, [nint(real(off(1) - choff(1)) * sx, int64), &
+                            nint(real(off(2) - choff(2)) * sy, int64)], [cx, cy], rp, r, link)
+                    end if
+                end if
+                c = x%nodes(c)%next
             end do
-            if (wsp == 0) return
+        end associate
+    end subroutine shape_box
+
+    subroutine one_shape(d, part, holder, wsp, offset, extent, rp, r, link)
+        !! One shape as a box run: the anchor of `holder`, its offset in the
+        !! group and extent, fill, outline, insets and text box.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: part, holder, wsp, r
+        integer(int64), intent(in) :: offset(2), extent(2)
+        type(rprops_t), intent(in) :: rp
+        character(*), intent(in) :: link
+        integer :: k, sppr, txbx, body, e
+        associate (x => d%parts(part)%xml)
             call add_run(d, RUN_BOX, "", rp, part, r, link)
             associate (run => d%runs(d%n_runs))
                 run%floating = xml_local(x, holder) == "anchor"
                 if (run%floating) call read_anchor(x, holder, run)
-                if (ext > 0) then
-                    run%cx = big_attr(x, ext, "cx")
-                    run%cy = big_attr(x, ext, "cy")
-                end if
-                sppr = first_named(x, wsp, "spPr")
+                run%cx = extent(1)
+                run%cy = extent(2)
+                run%dx = offset(1)
+                run%dy = offset(2)
+                sppr = direct_named(x, wsp, "spPr")
                 run%fill = -1
                 run%line = -1
                 if (sppr > 0) then
@@ -1405,7 +1459,7 @@ contains
                 end if
             end associate
         end associate
-    end subroutine shape_box
+    end subroutine one_shape
 
     subroutine vml_box(d, part, shape, rp, r, link)
         !! A VML shape (v:shape, v:rect, v:roundrect) with a text box: the
@@ -1461,15 +1515,45 @@ contains
         c = -1
         e = direct_named(x, fill, "srgbClr")
         if (e > 0) then
-            c = hex_color(xml_attr(x, e, "val"))
+            c = modified(hex_color(xml_attr(x, e, "val")), e)
             return
         end if
         e = direct_named(x, fill, "schemeClr")
         if (e > 0) then
             j = findloc(NAMES, xml_attr(x, e, "val"), 1)
             if (j > 12) j = j - 12
-            if (j > 0) c = d%theme_colors(j)
+            if (j > 0) c = modified(d%theme_colors(j), e)
         end if
+    contains
+        integer function modified(base, clr) result(v)
+            !! lumMod, lumOff, shade and tint of a colour element, per channel.
+            integer, intent(in) :: base, clr
+            real :: ch(3), f
+            integer :: k, m
+            v = base
+            if (base < 0) return
+            ch = [real(iand(ishft(base, -16), 255)), real(iand(ishft(base, -8), 255)), real(iand(base, 255))]
+            m = x%nodes(clr)%first
+            do while (m > 0)
+                if (x%nodes(m)%kind == XML_ELEMENT) then
+                    f = real(big_attr(x, m, "val")) / 100000.0
+                    select case (xml_local(x, m))
+                    case ("lumMod", "shade")
+                        ch = ch * f
+                    case ("lumOff")
+                        ch = ch + 255.0 * f
+                    case ("tint")
+                        ch = ch + (255.0 - ch) * (1.0 - f)
+                    end select
+                end if
+                m = x%nodes(m)%next
+            end do
+            ch = min(255.0, max(0.0, ch))
+            v = 0
+            do k = 1, 3
+                v = v * 256 + nint(ch(k))
+            end do
+        end function modified
     end function color_of
 
     integer function vml_color(v) result(c)

@@ -272,6 +272,19 @@ contains
             'margin-left:10pt;margin-top:1in;width:2cm;height:20pt" fillcolor="#00ff00"><v:textbox>' // &
             '<w:txbxContent><w:p><w:r><w:t>vml</w:t></w:r></w:p></w:txbxContent></v:textbox></v:rect>' // &
             '</w:pict></w:r><w:r><w:t>after</w:t></w:r><w:r><w:footnoteReference w:id="7"/></w:r>' // &
+            '<w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/' // &
+            'wordprocessingDrawing"><wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset>' // &
+            '</wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>0</wp:posOffset>' // &
+            '</wp:positionV><wp:extent cx="2000" cy="1000"/><wp:wrapNone/><a:graphic xmlns:a="http://' // &
+            'schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData><wpg:wgp xmlns:wpg="http://' // &
+            'schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:wps="http://schemas.' // &
+            'microsoft.com/office/word/2010/wordprocessingShape"><wpg:grpSpPr><a:xfrm><a:off x="0" ' // &
+            'y="0"/><a:ext cx="2000" cy="1000"/><a:chOff x="0" y="0"/><a:chExt cx="200" cy="100"/>' // &
+            '</a:xfrm></wpg:grpSpPr><wps:wsp><wps:spPr><a:xfrm><a:off x="0" y="10"/><a:ext cx="50" ' // &
+            'cy="50"/></a:xfrm><a:solidFill><a:schemeClr val="bg1"><a:lumMod val="50000"/></a:schemeClr>' // &
+            '</a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp><wps:wsp><wps:spPr><a:xfrm><a:off ' // &
+            'x="60" y="0"/><a:ext cx="140" cy="100"/></a:xfrm></wps:spPr><wps:bodyPr/></wps:wsp>' // &
+            '</wpg:wgp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>' // &
             '</w:p>' // &
             '<w:p><w:fldSimple w:instr=" PAGE "><w:r><w:t>3</w:t></w:r></w:fldSimple><w:r><w:fldChar ' // &
             'w:fldCharType="begin"/></w:r><w:r><w:instrText> NUMPAGES </w:instrText></w:r><w:r>' // &
@@ -343,7 +356,13 @@ contains
             if (size(d%notes(1)%blocks) == 1) call check(docx_para_text(d, &
                 d%blocks(d%notes(1)%blocks(1))%index) == "1 A note.", "the note's number and text")
         end if
-        call check(d%paras(k)%n_runs == 4 .and. d%runs(d%paras(k)%first_run)%kind == RUN_BOX .and. &
+        associate (g1 => d%runs(d%paras(k)%first_run + 4), g2 => d%runs(d%paras(k)%first_run + 5))
+            call check(g1%kind == RUN_BOX .and. g1%dx == 0 .and. g1%dy == 100 .and. g1%cx == 500 .and. &
+                g1%fill == int(z'808080'), "a group's first shape: offset, size, theme colour at 50 %")
+            call check(g2%kind == RUN_BOX .and. g2%dx == 600 .and. g2%cx == 1400 .and. g2%cy == 1000, &
+                "a group's second shape")
+        end associate
+        call check(d%paras(k)%n_runs == 6 .and. d%runs(d%paras(k)%first_run)%kind == RUN_BOX .and. &
             d%runs(d%paras(k)%first_run + 2)%text == "after", "boxes keep their paragraph's runs together")
         associate (box => d%runs(d%paras(k)%first_run), vml => d%runs(d%paras(k)%first_run + 1))
             call check(box%floating .and. box%fill == int(z'4472C4') .and. box%line == int(z'FF0000') &
