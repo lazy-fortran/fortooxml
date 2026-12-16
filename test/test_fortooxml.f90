@@ -22,6 +22,7 @@ program test_fortooxml
     call check_table_style()
     call check_lists()
     call check_edit()
+    call check_format()
     call check_helpy()
     write (*, '(a, i0, a, i0, a)') "fortooxml: ", checked, " checks, ", failures, " failures"
     if (failures > 0) error stop 1
@@ -574,6 +575,42 @@ contains
                 "&& grep -q 'Summary' typed.txt && grep -q 'very strong' typed.txt"), &
                 "LibreOffice opens the edited document and sees the edits")
     end subroutine check_edit
+
+    subroutine check_format()
+        !! Bold on part of a run splits it, italic on a whole run keeps it with
+        !! its properties in schema order, a paragraph style set and removed.
+        type(docx_t) :: d
+        type(status_t) :: st
+        integer, allocatable :: body(:)
+        integer :: k, first
+        call docx_open(sample(), d, st)
+        body = docx_body_paras(d)
+        k = body(2)
+        first = d%paras(k)%first_run
+        call docx_format(d, edit_place_t(k, first, 4), edit_place_t(k, first, 9), "b", "", st)
+        call check(st%ok() .and. docx_para_text(d, k) == "The field is strong and steady, see the report.", &
+            "formatting keeps the text")
+        call check(d%runs(first)%text == "The " .and. d%runs(first)%rp%bold /= 1 .and. &
+            d%runs(first + 1)%text == "field" .and. d%runs(first + 1)%rp%bold == 1 .and. &
+            d%runs(first + 2)%text == " is " .and. d%runs(first + 2)%rp%bold /= 1, &
+            "bold on part of a run splits it")
+        call docx_format(d, edit_place_t(k, first + 3, 0), edit_place_t(k, first + 3, 6), "i", "", st)
+        call check(d%runs(first + 3)%text == "strong" .and. d%runs(first + 3)%rp%bold == 1 .and. &
+            d%runs(first + 3)%rp%italic == 1, "italic added to a bold run")
+        call check(index(d%parts(1)%xml%text, "<w:rPr><w:b/><w:i/></w:rPr><w:t>strong") > 0 .or. &
+            index(d%parts(1)%xml%text, '<w:rPr><w:b/><w:i/></w:rPr><w:t xml:space="preserve">strong') > 0, &
+            "run properties in schema order")
+        call docx_format(d, edit_place_t(k, first + 3, 0), edit_place_t(k, first + 3, 6), "b", "0", st)
+        call check(d%runs(first + 3)%rp%bold == 0, "bold switched off")
+        call docx_para_style(d, k, "Heading1", st)
+        call check(st%ok() .and. d%paras(k)%level == 0, "a paragraph style set")
+        call docx_para_style(d, k, "", st)
+        call check(st%ok() .and. d%paras(k)%level == -1, "the paragraph style removed")
+        call docx_save(d, dir // "/formatted.docx", st)
+        if (run("command -v soffice > /dev/null")) &
+            call check(run("cd " // dir // " && soffice --headless --convert-to txt formatted.docx > /dev/null " // &
+                "2>&1 && grep -q 'The field is strong' formatted.txt"), "LibreOffice opens the formatted document")
+    end subroutine check_format
 
     function item(num, level) result(x)
         integer, intent(in) :: num, level
