@@ -221,6 +221,8 @@ contains
             '<Relationship Id="rId1" Type="' // RELS // 'styles" Target="styles.xml"/>' // &
             '</Relationships>'))
         call zip_add(z, "word/styles.xml", str_to_bytes('<?xml version="1.0"?><w:styles ' // NSW // '>' // &
+            '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:eastAsiaTheme="minorEastAsia"/>' // &
+            '<w:lang w:val="en-US" w:eastAsia="zh-CN"/></w:rPr></w:rPrDefault></w:docDefaults>' // &
             '<w:style w:type="table" w:default="1" w:styleId="Table"><w:name w:val="Table"/>' // &
             '<w:tblPr><w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" ' // &
             'w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblStylePr w:type="firstRow"><w:rPr><w:b/>' // &
@@ -257,6 +259,8 @@ contains
             call check(d%runs(d%paras(k)%first_run)%rp%bold == 1, "first row bold from the style")
             k = d%blocks(t%rows(2)%cells(1)%blocks(1))%index
             call check(d%runs(d%paras(k)%first_run)%rp%bold /= 1, "other rows not bold")
+            call check(d%runs(d%paras(k)%first_run)%rp%cjk_lang == 1 .and. &
+                d%runs(d%paras(k)%first_run)%rp%cjk_font == 1, "East Asian language and font from the defaults")
         end associate
         call check(d%sections(1)%page_w == 11906 .and. d%sections(1)%page_h == 16838, &
             "A4 without a page size")

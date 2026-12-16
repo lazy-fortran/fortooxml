@@ -40,6 +40,10 @@ module ooxml_props
         integer :: color = UNSET         ! 0xRRGGBB, -1 automatic
         integer :: highlight = UNSET     ! 0xRRGGBB, -1 none
         integer :: valign = UNSET
+        ! East Asian language Chinese, Japanese or Korean (w:lang w:eastAsia),
+        ! and an East Asian font set (w:rFonts w:eastAsia or w:eastAsiaTheme):
+        ! together they make Word break lines by East Asian rules
+        integer :: cjk_lang = UNSET, cjk_font = UNSET
         character(len=64) :: font = ""      ! family, "" unset
         character(len=16) :: font_theme = ""
         character(len=64) :: style = ""
@@ -80,6 +84,8 @@ contains
         r%color = pick(base%color, over%color)
         r%highlight = pick(base%highlight, over%highlight)
         r%valign = pick(base%valign, over%valign)
+        r%cjk_lang = pick(base%cjk_lang, over%cjk_lang)
+        r%cjk_font = pick(base%cjk_font, over%cjk_font)
         if (len_trim(over%font) > 0) then
             r%font = over%font
             r%font_theme = ""
@@ -272,6 +278,18 @@ contains
             if (len_trim(r%font) == 0) r%font_theme = xml_attr(doc, c, "asciiTheme")
             if (len_trim(r%font) == 0 .and. len_trim(r%font_theme) == 0) &
                 r%font_theme = xml_attr(doc, c, "hAnsiTheme")
+            if (xml_has_attr(doc, c, "eastAsia") .or. xml_has_attr(doc, c, "eastAsiaTheme")) &
+                r%cjk_font = 1
+        end if
+        c = xml_child(doc, rpr, w, "lang")
+        if (c > 0) then
+            if (xml_has_attr(doc, c, "eastAsia")) then
+                v = xml_attr(doc, c, "eastAsia")
+                r%cjk_lang = 0
+                if (len(v) >= 2) then
+                    if (v(1:2) == "zh" .or. v(1:2) == "ja" .or. v(1:2) == "ko") r%cjk_lang = 1
+                end if
+            end if
         end if
         c = xml_child(doc, rpr, w, "rStyle")
         if (c > 0) r%style = xml_attr(doc, c, "val")
