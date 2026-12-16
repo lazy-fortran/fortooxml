@@ -251,7 +251,11 @@ contains
             '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData>' // &
             '<a:blip r:embed="rIdX" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/' // &
             'relationships"/></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>' // &
+            '<w:p><w:fldSimple w:instr=" PAGE "><w:r><w:t>3</w:t></w:r></w:fldSimple><w:r><w:fldChar ' // &
+            'w:fldCharType="begin"/></w:r><w:r><w:instrText> NUMPAGES </w:instrText></w:r><w:r>' // &
+            '<w:fldChar w:fldCharType="end"/></w:r></w:p>' // &
             '<w:sectPr><w:type w:val="continuous"/><w:cols w:num="2" w:space="360"/><w:titlePg/>' // &
+            '<w:pgNumType w:start="5" w:fmt="lowerRoman"/>' // &
             '</w:sectPr>' // &
             '</w:body></w:document>'))
         call zip_finish(z, bytes)
@@ -294,7 +298,7 @@ contains
             call check(trim(d%sections(1)%start) == "nextPage" .and. d%sections(1)%columns == 1, &
                 "first section on a new page, one column")
         end if
-        k = d%n_paras - 1
+        k = d%n_paras - 2
         call check(d%paras(k)%mark%size == 40 .and. d%paras(k)%n_runs == 0, &
             "an empty paragraph's mark keeps its own size")
         call check(d%paras(k)%pp%border(1)%style == BORDER_SINGLE .and. d%paras(k)%pp%border(1)%size == 8 &
@@ -309,6 +313,12 @@ contains
             docx_font_alternative(d, "Helv") == "Arial" .and. docx_font_alternative(d, "Other") == "", &
             "font alternatives from the font table")
         k = d%paras(d%n_paras)%first_run
+        call check(d%paras(d%n_paras)%n_runs == 2 .and. trim(d%runs(k)%field) == "page" .and. &
+            d%runs(k)%text == "3" .and. trim(d%runs(k + 1)%field) == "numpages", &
+            "page fields: a stored result and one without")
+        if (size(d%sections) == 2) call check(d%sections(2)%page_start == 5 .and. &
+            trim(d%sections(2)%page_format) == "lowerRoman", "page numbering of a section")
+        k = d%paras(d%n_paras - 1)%first_run
         call check(d%runs(k)%floating .and. trim(d%runs(k)%h_rel) == "page" .and. &
             trim(d%runs(k)%h_align) == "right" .and. trim(d%runs(k)%v_rel) == "paragraph" .and. &
             d%runs(k)%v_off == 12700 .and. trim(d%runs(k)%wrap) == "topAndBottom" .and. d%runs(k)%behind, &
