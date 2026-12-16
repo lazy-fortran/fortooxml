@@ -299,7 +299,7 @@ module ooxml_docx
         integer :: field_checkbox = -1      ! a form checkbox field: 0 clear, 1 checked
     end type docx_t
 
-    public :: docx_open, docx_open_file, docx_load, docx_para_text, docx_body_paras, docx_font, &
+    public :: docx_open, docx_open_file, docx_load, docx_para_text, docx_body_paras, docx_font, rel_target, &
         docx_font_alternative
 
 contains

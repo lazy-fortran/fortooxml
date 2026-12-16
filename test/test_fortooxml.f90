@@ -591,11 +591,13 @@ contains
     subroutine check_format()
         !! Bold on part of a run splits it, italic on a whole run keeps it with
         !! its properties in schema order, a paragraph style set and removed,
-        !! alignment and indents set in schema order, a page break typed.
+        !! alignment and indents set in schema order, a page break typed,
+        !! paragraphs bulleted, numbered and taken out of their list, a table
+        !! inserted.
         type(docx_t) :: d
         type(status_t) :: st
         integer, allocatable :: body(:)
-        integer :: k, first
+        integer :: k, first, n_tables
         call docx_open(sample(), d, st)
         body = docx_body_paras(d)
         k = body(2)
@@ -627,6 +629,19 @@ contains
             "paragraph properties in schema order")
         call docx_para_prop(d, k, "jc", "", st)
         call check(st%ok() .and. d%paras(k)%pp%align /= ALIGN_CENTER, "alignment removed")
+        call docx_list(d, k, k + 1, "bullet", st)
+        call check(st%ok() .and. len(d%paras(k)%label) > 0 .and. d%paras(k)%label == d%paras(k + 1)%label, &
+            "two paragraphs bulleted")
+        call docx_list(d, k, k, "number", st)
+        call check(st%ok() .and. d%paras(k)%label == "1.", "a paragraph numbered")
+        call docx_list(d, k, k + 1, "", st)
+        call check(st%ok() .and. len(d%paras(k)%label) == 0 .and. len(d%paras(k + 1)%label) == 0, &
+            "paragraphs out of their list")
+        n_tables = d%n_tables
+        call docx_insert_table(d, k, 2, 3, st)
+        call check(st%ok() .and. d%n_tables == n_tables + 1, "a table inserted")
+        if (d%n_tables == n_tables + 1) call check(size(d%tables(n_tables + 1)%rows) == 2 .and. &
+            size(d%tables(n_tables + 1)%rows(1)%cells) == 3, "of 2 rows and 3 columns")
         call docx_insert(d, edit_place_t(k, first, 0), "a" // achar(12) // "b", st)
         call check(st%ok() .and. any(d%runs(d%paras(k)%first_run:d%paras(k)%first_run + d%paras(k)%n_runs - 1)%kind &
             == RUN_PAGE_BREAK), "a page break typed")
@@ -898,6 +913,12 @@ contains
         call check(d%paras(1)%pp%no_hyphens == 1 .and. d%paras(2)%pp%no_hyphens /= 1, &
             "a paragraph without hyphenation")
         call check(trim(d%runs(d%paras(1)%first_run)%rp%lang) == "de-AT", "a run's language")
+        ! a list in a document without a numbering part, kept through saving
+        call docx_list(d, 2, 2, "bullet", st)
+        call docx_save(d, dir // "/listed.docx", st)
+        call docx_open_file(dir // "/listed.docx", d, st)
+        call check(st%ok() .and. d%paras(2)%label == achar(226) // achar(128) // achar(162), &
+            "a bullet list where the document had no numbering")
         call check(box > 0, "a shape")
         if (box > 0) call check(d%runs(box)%fill == int(z'7F7F7F'), "a gradient as the mean of its ends")
         call check(d%n_tables == 1, "a floating table")

@@ -57,7 +57,7 @@ module ooxml_package
 
     public :: package_open, package_open_file, package_part, package_has, package_rels
     public :: package_main, package_content_type, package_replace, package_save, resolve_target
-    public :: package_add_rel, package_add_default
+    public :: package_add_rel, package_add_default, package_add_override
 
 contains
 
@@ -361,6 +361,23 @@ contains
             target // '"/>' // text(at:)
         call package_replace(pkg, rels_name(part), text)
     end subroutine package_add_rel
+
+    subroutine package_add_override(pkg, name, ctype)
+        !! An Override content type for part `name`, unless the package has one.
+        type(package_t), intent(inout) :: pkg
+        character(*), intent(in) :: name, ctype
+        character(len=:), allocatable :: text
+        type(status_t) :: st
+        integer :: at
+        call package_part(pkg, "[Content_Types].xml", text, st)
+        if (.not. st%ok()) return
+        if (index(text, 'PartName="/' // strip_slash(name) // '"') > 0) return
+        at = index(text, "</Types>", back=.true.)
+        if (at == 0) return
+        text = text(1:at - 1) // '<Override PartName="/' // strip_slash(name) // '" ContentType="' // ctype // &
+            '"/>' // text(at:)
+        call package_replace(pkg, "[Content_Types].xml", text)
+    end subroutine package_add_override
 
     subroutine package_add_default(pkg, ext, ctype)
         !! A Default content type for parts with extension `ext`, unless the
