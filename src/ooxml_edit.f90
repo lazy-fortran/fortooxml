@@ -21,7 +21,7 @@ module ooxml_edit
 
     public :: docx_insert, docx_delete, docx_split, docx_restore, docx_save, docx_reload, &
         docx_place_index, docx_place_at, docx_format, docx_para_style, docx_review, &
-        docx_insert_picture, docx_insert_row, docx_delete_row, docx_next_cell
+        docx_insert_picture, docx_insert_row, docx_delete_row, docx_next_cell, docx_para_prop
 
     integer :: last_id = 0      ! the last id given to a tracked change or drawing
 
@@ -468,6 +468,88 @@ contains
         end if
         call apply(d, part, patches, st)
     end subroutine docx_para_style
+
+    subroutine docx_para_prop(d, para, name, attrs, st)
+        !! Paragraph property `name` (jc, ind, spacing, ...) set on a paragraph
+        !! as an element with the attributes of `attrs`, "key=value" pairs
+        !! separated by spaces ("val=center", "left=720 hanging=360"), in the
+        !! document's namespace prefix and in schema order; "" for `attrs`
+        !! removes the property.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: para
+        character(*), intent(in) :: name, attrs
+        type(status_t), intent(out) :: st
+        character(*), parameter :: ORDER = " pStyle keepNext keepLines pageBreakBefore framePr widowControl " // &
+            "numPr suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap overflowPunct " // &
+            "topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind " // &
+            "contextualSpacing mirrorIndents suppressOverlap jc textDirection textAlignment " // &
+            "textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange "
+        type(xml_doc_t) :: x
+        type(xml_patch_t), allocatable :: patches(:)
+        integer :: part, pe, ppr, c, at, rank_new, lo, k, eq
+        character(len=:), allocatable :: pre, el, body, pair
+        logical :: placed
+        if (para < 1 .or. para > d%n_paras) return
+        part = d%paras(para)%part
+        x = d%parts(part)%xml
+        pe = d%paras(para)%node
+        pre = prefix(x, pe)
+        el = ""
+        if (len_trim(attrs) > 0) then
+            el = "<" // qualified(pre, name)
+            lo = 1
+            do while (lo <= len_trim(attrs))
+                k = index(attrs(lo:), " ")
+                if (k == 0) then
+                    pair = trim(attrs(lo:))
+                    lo = len(attrs) + 1
+                else
+                    pair = attrs(lo:lo + k - 2)
+                    lo = lo + k
+                end if
+                eq = index(pair, "=")
+                if (eq < 2) cycle
+                el = el // " " // qualified(pre, pair(1:eq - 1)) // '="' // xml_escape(pair(eq + 1:), .true.) // '"'
+            end do
+            el = el // "/>"
+        end if
+        rank_new = index(ORDER, " " // name // " ")
+        if (rank_new == 0) rank_new = len(ORDER)
+        ppr = xml_child(x, pe, d%w, "pPr")
+        allocate (patches(0))
+        if (ppr == 0) then
+            if (len(el) == 0) return
+            el = "<" // qualified(pre, "pPr") // ">" // el // "</" // qualified(pre, "pPr") // ">"
+            if (x%nodes(pe)%close_lo == x%nodes(pe)%open_lo) then
+                call push(patches, x%nodes(pe)%open_lo, x%nodes(pe)%close_hi, open_tag(x, pe) // el // &
+                    "</" // xml_name(x, pe) // ">")
+            else
+                call push(patches, x%nodes(pe)%open_hi + 1, x%nodes(pe)%open_hi, el)
+            end if
+            call apply(d, part, patches, st)
+            return
+        end if
+        ! the pPr again, the property put at its place or replaced
+        body = ""
+        placed = .false.
+        c = x%nodes(ppr)%first
+        do while (c > 0)
+            if (x%nodes(c)%kind == XML_ELEMENT) then
+                at = index(ORDER, " " // xml_local(x, c) // " ")
+                if (at == 0) at = len(ORDER)
+                if (.not. placed .and. at > rank_new) then
+                    body = body // el
+                    placed = .true.
+                end if
+                if (xml_local(x, c) /= name) body = body // x%text(x%nodes(c)%open_lo:x%nodes(c)%close_hi)
+            end if
+            c = x%nodes(c)%next
+        end do
+        if (.not. placed) body = body // el
+        call push(patches, x%nodes(ppr)%open_lo, x%nodes(ppr)%close_hi, "<" // xml_name(x, ppr) // ">" // &
+            body // "</" // xml_name(x, ppr) // ">")
+        call apply(d, part, patches, st)
+    end subroutine docx_para_prop
 
     function with_prop(x, rpr, pre, name, value) result(s)
         !! A w:rPr like rpr (0 for none) with property `name` set, its
@@ -1517,7 +1599,8 @@ contains
     end function span_patch
 
     function runs_xml(pre, text, name) result(s)
-        !! Run content for `text`: text elements, w:tab for TAB, w:br for LF.
+        !! Run content for `text`: text elements, w:tab for TAB, w:br for LF,
+        !! a page break for FF.
         character(*), intent(in) :: pre, text
         character(*), intent(in), optional :: name
         character(len=:), allocatable :: s
@@ -1529,12 +1612,14 @@ contains
         lo = 1
         do k = 1, len(text) + 1
             if (k <= len(text)) then
-                if (text(k:k) /= achar(9) .and. text(k:k) /= achar(10)) cycle
+                if (text(k:k) /= achar(9) .and. text(k:k) /= achar(10) .and. text(k:k) /= achar(12)) cycle
             end if
             if (k > lo) call b%add("<" // qualified(pre, t) // ' xml:space="preserve">' // xml_escape(text(lo:k - 1)) // "</" // qualified(pre, t) // ">")
             if (k <= len(text)) then
                 if (text(k:k) == achar(9)) call b%add("<" // qualified(pre, "tab") // "/>")
                 if (text(k:k) == achar(10)) call b%add("<" // qualified(pre, "br") // "/>")
+                if (text(k:k) == achar(12)) call b%add("<" // qualified(pre, "br") // " " // &
+                    qualified(pre, "type") // '="page"/>')
             end if
             lo = k + 1
         end do
