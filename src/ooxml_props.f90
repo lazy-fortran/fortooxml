@@ -22,6 +22,7 @@ module ooxml_props
         integer :: style = UNSET        ! BORDER_*
         integer :: size = 4             ! eighths of a point
         integer :: color = -1           ! 0xRRGGBB, -1 automatic
+        integer :: space = 0            ! points between border and text
     end type border_t
 
     type, public :: tcprops_t
@@ -56,6 +57,8 @@ module ooxml_props
         integer :: line = UNSET, line_rule = UNSET   ! auto: 240ths of a line
         integer :: keep_next = UNSET, keep_lines = UNSET, page_break_before = UNSET
         integer :: widow_control = UNSET    ! Word keeps two lines together when unset
+        ! w:pBdr: top, left, bottom, right and between (EDGE_INSIDE_H)
+        type(border_t) :: border(5)
         integer :: contextual = UNSET
         integer :: outline = UNSET
         integer :: num_id = UNSET, ilvl = UNSET
@@ -113,6 +116,7 @@ contains
         p%keep_next = pick(base%keep_next, over%keep_next)
         p%keep_lines = pick(base%keep_lines, over%keep_lines)
         p%widow_control = pick(base%widow_control, over%widow_control)
+        p%border = merge_border(base%border, over%border)
         p%page_break_before = pick(base%page_break_before, over%page_break_before)
         p%contextual = pick(base%contextual, over%contextual)
         p%outline = pick(base%outline, over%outline)
@@ -208,6 +212,8 @@ contains
         v = twips(doc, c, "sz")
         if (v /= UNSET) b%size = max(2, min(96, v))
         b%color = hex_color(xml_attr(doc, c, "color"))
+        v = twips(doc, c, "space")
+        if (v /= UNSET) b%space = max(0, v)
     end function read_border
 
     integer function on_off(doc, node) result(v)
@@ -346,6 +352,18 @@ contains
         p%keep_next = on_off(doc, xml_child(doc, ppr, w, "keepNext"))
         p%keep_lines = on_off(doc, xml_child(doc, ppr, w, "keepLines"))
         p%widow_control = on_off(doc, xml_child(doc, ppr, w, "widowControl"))
+        c = xml_child(doc, ppr, w, "pBdr")
+        if (c > 0) then
+            block
+                character(*), parameter :: SIDES(5) = [character(7) :: "top", "left", "bottom", &
+                    "right", "between"]
+                integer :: k, e
+                do k = 1, 5
+                    e = xml_child(doc, c, w, trim(SIDES(k)))
+                    if (e > 0) p%border(k) = read_border(doc, e)
+                end do
+            end block
+        end if
         p%page_break_before = on_off(doc, xml_child(doc, ppr, w, "pageBreakBefore"))
         p%contextual = on_off(doc, xml_child(doc, ppr, w, "contextualSpacing"))
         p%outline = twips(doc, xml_child(doc, ppr, w, "outlineLvl"), "val")
