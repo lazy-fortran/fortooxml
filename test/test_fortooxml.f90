@@ -815,7 +815,8 @@ contains
         !! table floating centred on the margins at 767 twips above the page,
         !! and a VML picture floating at 20 pt from the page's left edge with
         !! square wrapping on its largest side and 9 pt kept free to its left,
-        !! and a shape with a gradient from black to white.
+        !! and a shape with a gradient from black to white; settings with
+        !! automatic hyphenation, one paragraph excluded, a run in de-AT.
         use fortstd, only: str_to_bytes
         use fortzip, only: zip_writer_t, zip_add, zip_finish
         character(*), parameter :: NSW = 'xmlns:w="http://schemas.openxmlformats.org/' // &
@@ -842,9 +843,13 @@ contains
         call zip_add(z, "word/_rels/document.xml.rels", str_to_bytes('<?xml version="1.0"?>' // &
             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
             '<Relationship Id="rId1" Type="' // RELS // 'image" Target="media/a.png"/>' // &
+            '<Relationship Id="rId2" Type="' // RELS // 'settings" Target="settings.xml"/>' // &
             '</Relationships>'))
+        call zip_add(z, "word/settings.xml", str_to_bytes('<?xml version="1.0"?><w:settings ' // NSW // &
+            '><w:autoHyphenation/><w:hyphenationZone w:val="425"/><w:doNotHyphenateCaps/></w:settings>'))
         call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // NSW // &
-            '><w:body><w:p><w:pPr><w:rPr><w:del w:id="1" w:author="a"/></w:rPr></w:pPr><w:r><w:t>a' // &
+            '><w:body><w:p><w:pPr><w:suppressAutoHyphens/><w:rPr><w:del w:id="1" w:author="a"/></w:rPr>' // &
+            '</w:pPr><w:r><w:rPr><w:lang w:val="de-AT"/></w:rPr><w:t>a' // &
             '</w:t></w:r></w:p><w:p><w:r><w:t>b</w:t><w:br w:type="column"/><w:t>c</w:t></w:r></w:p>' // &
             '<w:tbl><w:tblPr><w:tblpPr w:leftFromText="141" w:vertAnchor="page" w:horzAnchor="margin" ' // &
             'w:tblpXSpec="center" w:tblpY="-767"/></w:tblPr><w:tblGrid><w:gridCol w:w="100"/></w:tblGrid>' // &
@@ -877,6 +882,10 @@ contains
             if (d%runs(j)%kind == RUN_COLUMN_BREAK) colbr = j
         end do
         call check(colbr > 0, "a column break")
+        call check(d%auto_hyphens .and. d%hyphen_zone == 425 .and. d%no_caps_hyphens, "hyphenation settings")
+        call check(d%paras(1)%pp%no_hyphens == 1 .and. d%paras(2)%pp%no_hyphens /= 1, &
+            "a paragraph without hyphenation")
+        call check(trim(d%runs(d%paras(1)%first_run)%rp%lang) == "de-AT", "a run's language")
         call check(box > 0, "a shape")
         if (box > 0) call check(d%runs(box)%fill == int(z'7F7F7F'), "a gradient as the mean of its ends")
         call check(d%n_tables == 1, "a floating table")

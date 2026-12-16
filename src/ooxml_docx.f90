@@ -279,6 +279,11 @@ module ooxml_docx
         integer :: compat = 12
         integer :: default_tab = 720        ! twips between default tab stops
         logical :: even_odd = .false.       ! w:evenAndOddHeaders
+        ! automatic hyphenation: on, the hyphenation zone in twips (the space
+        ! a line may leave free before a word is hyphenated), capitals
+        ! excluded, and the most hyphens in a row (0 any number)
+        logical :: auto_hyphens = .false., no_caps_hyphens = .false.
+        integer :: hyphen_zone = 360, hyphen_limit = 0
         type(math_t) :: math                ! equations of all RUN_MATH runs
         type(comment_t), allocatable :: comments(:)
         integer :: n_comments = 0
@@ -540,6 +545,16 @@ contains
         do k = 1, x%n
             if (x%nodes(k)%kind /= XML_ELEMENT) cycle
             if (xml_local(x, k) == "evenAndOddHeaders") d%even_odd = on_off(x, k) == 1
+            if (xml_local(x, k) == "autoHyphenation") d%auto_hyphens = on_off(x, k) == 1
+            if (xml_local(x, k) == "doNotHyphenateCaps") d%no_caps_hyphens = on_off(x, k) == 1
+            if (xml_local(x, k) == "hyphenationZone") then
+                v = twips(x, k, "val")
+                if (v /= UNSET .and. v >= 0) d%hyphen_zone = v
+            end if
+            if (xml_local(x, k) == "consecutiveHyphenLimit") then
+                v = twips(x, k, "val")
+                if (v /= UNSET .and. v >= 0) d%hyphen_limit = v
+            end if
             if (xml_local(x, k) == "defaultTabStop") then
                 v = twips(x, k, "val")
                 if (v /= UNSET .and. v > 0) d%default_tab = v
