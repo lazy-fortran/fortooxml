@@ -42,6 +42,8 @@ module ooxml_props
         integer :: size = UNSET          ! half points
         integer :: color = UNSET         ! 0xRRGGBB, -1 automatic
         integer :: highlight = UNSET     ! 0xRRGGBB, -1 none
+        integer :: shade = UNSET         ! w:shd fill, 0xRRGGBB, -1 none
+        integer :: spacing = UNSET       ! extra space after each character, twips
         integer :: valign = UNSET
         ! East Asian language Chinese, Japanese or Korean (w:lang w:eastAsia),
         ! and an East Asian font set (w:rFonts w:eastAsia or w:eastAsiaTheme):
@@ -93,6 +95,8 @@ contains
         r%size = pick(base%size, over%size)
         r%color = pick(base%color, over%color)
         r%highlight = pick(base%highlight, over%highlight)
+        r%shade = pick(base%shade, over%shade)
+        r%spacing = pick(base%spacing, over%spacing)
         r%valign = pick(base%valign, over%valign)
         r%cjk_lang = pick(base%cjk_lang, over%cjk_lang)
         r%cjk_font = pick(base%cjk_font, over%cjk_font)
@@ -350,6 +354,9 @@ contains
         if (c > 0) r%color = hex_color(xml_attr(doc, c, "val"))
         c = xml_child(doc, rpr, w, "highlight")
         if (c > 0) r%highlight = named_color(xml_attr(doc, c, "val"))
+        c = xml_child(doc, rpr, w, "shd")
+        if (c > 0) r%shade = hex_color(xml_attr(doc, c, "fill"))
+        r%spacing = twips(doc, xml_child(doc, rpr, w, "spacing"), "val")
         c = xml_child(doc, rpr, w, "vertAlign")
         if (c > 0) then
             v = xml_attr(doc, c, "val")
