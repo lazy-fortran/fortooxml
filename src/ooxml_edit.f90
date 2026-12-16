@@ -16,7 +16,15 @@ module ooxml_edit
         integer :: para = 0, run = 0, offset = 0
     end type edit_place_t
 
-    public :: docx_insert, docx_delete, docx_split, docx_restore, docx_save, docx_reload, docx_place_index, docx_place_at
+    public :: docx_insert, docx_delete, docx_split, docx_restore, docx_save, docx_reload, &
+        docx_place_index, docx_place_at, docx_format, docx_para_style
+
+    ! w:rPr children in schema order (CT_RPr), which Word requires
+    character(len=16), parameter :: RPR_ORDER(38) = [character(len=16) :: "rStyle", "rFonts", &
+        "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline", "shadow", &
+        "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden", "color", "spacing", &
+        "w", "kern", "position", "sz", "szCs", "highlight", "u", "effect", "bdr", "shd", "fitText", &
+        "vertAlign", "rtl", "cs", "em", "lang", "eastAsianLayout", "specVanish"]
 
 contains
 
@@ -268,6 +276,167 @@ contains
     subroutine clear(d)
         type(docx_t), intent(out) :: d
     end subroutine clear
+
+    subroutine docx_format(d, from, to, name, value, st)
+        !! Run property `name` (b, i, u, strike, ...) set on the text between
+        !! two places: `<w:name/>` for value "", else with w:val = value. Runs
+        !! split at the places; a run selected whole keeps its element.
+        type(docx_t), intent(inout) :: d
+        type(edit_place_t), intent(in) :: from, to
+        character(*), intent(in) :: name, value
+        type(status_t), intent(out) :: st
+        type(edit_place_t) :: a, b
+        type(xml_doc_t) :: x
+        type(xml_patch_t), allocatable :: patches(:)
+        integer :: part, k, j, lo, hi, wr, rpr
+        logical :: alone
+        character(len=:), allocatable :: pre, tname, old, new, body, close, open
+        a = normal(d, from)
+        b = normal(d, to)
+        if (later(a, b)) then
+            a = normal(d, to)
+            b = normal(d, from)
+        end if
+        if (a%para < 1 .or. b%para > d%n_paras .or. a%run == 0) return
+        part = d%paras(a%para)%part
+        x = d%parts(part)%xml
+        allocate (patches(0))
+        do k = a%para, b%para
+            if (d%paras(k)%part /= part) cycle
+            if (k == b%para .and. b%run == 0) exit
+            do j = d%paras(k)%first_run, d%paras(k)%first_run + d%paras(k)%n_runs - 1
+                if (j < a%run) cycle
+                if (j > b%run) exit
+                if (d%runs(j)%kind /= RUN_TEXT .or. .not. editable(d, j)) cycle
+                lo = 1
+                hi = len(d%runs(j)%text)
+                if (j == a%run) lo = a%offset + 1
+                if (j == b%run) hi = min(hi, b%offset)
+                if (hi < lo) cycle
+                wr = d%runs(j)%node
+                pre = prefix(x, wr)
+                rpr = xml_child(x, wr, d%w, "rPr")
+                old = ""
+                if (rpr > 0) old = x%text(x%nodes(rpr)%open_lo:x%nodes(rpr)%close_hi)
+                new = with_prop(x, rpr, pre, name, value)
+                alone = .true.
+                if (j > 1) alone = .not. (d%runs(j - 1)%node == wr .and. d%runs(j - 1)%part == part)
+                if (j < d%n_runs) alone = alone .and. .not. (d%runs(j + 1)%node == wr .and. &
+                    d%runs(j + 1)%part == part)
+                if (alone .and. lo == 1 .and. hi == len(d%runs(j)%text)) then
+                    if (rpr > 0) then
+                        call push(patches, x%nodes(rpr)%open_lo, x%nodes(rpr)%close_hi, new)
+                    else
+                        call push(patches, x%nodes(wr)%open_hi + 1, x%nodes(wr)%open_hi, new)
+                    end if
+                    cycle
+                end if
+                ! the selected text in a run of its own between the rest
+                tname = "t"
+                if (xml_local(x, d%runs(j)%t_first) == "delText") tname = "delText"
+                close = "</" // xml_name(x, wr) // ">"
+                open = "<" // xml_name(x, wr) // ">"
+                body = runs_xml(pre, d%runs(j)%text(1:lo - 1), tname) // close // open // new // &
+                    runs_xml(pre, d%runs(j)%text(lo:hi), tname) // close // open // old // &
+                    runs_xml(pre, d%runs(j)%text(hi + 1:), tname)
+                call push(patches, x%nodes(d%runs(j)%t_first)%open_lo, x%nodes(d%runs(j)%t_last)%close_hi, body)
+            end do
+        end do
+        if (size(patches) == 0) return
+        call apply(d, part, patches, st)
+    end subroutine docx_format
+
+    subroutine docx_para_style(d, para, style, st)
+        !! Paragraph style `style` (a style id) set on a paragraph; "" removes
+        !! the paragraph's style, which leaves the default one.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: para
+        character(*), intent(in) :: style
+        type(status_t), intent(out) :: st
+        type(xml_doc_t) :: x
+        type(xml_patch_t), allocatable :: patches(:)
+        integer :: part, pe, ppr, ps
+        character(len=:), allocatable :: pre, el
+        if (para < 1 .or. para > d%n_paras) return
+        part = d%paras(para)%part
+        x = d%parts(part)%xml
+        pe = d%paras(para)%node
+        pre = prefix(x, pe)
+        el = ""
+        if (len(style) > 0) el = "<" // qualified(pre, "pStyle") // " " // qualified(pre, "val") // '="' // &
+            xml_escape(style, .true.) // '"/>'
+        ppr = xml_child(x, pe, d%w, "pPr")
+        ps = 0
+        if (ppr > 0) ps = xml_child(x, ppr, d%w, "pStyle")
+        allocate (patches(0))
+        if (ps > 0) then
+            call push(patches, x%nodes(ps)%open_lo, x%nodes(ps)%close_hi, el)
+        else if (len(el) == 0) then
+            return
+        else if (ppr > 0) then
+            if (x%nodes(ppr)%close_lo == x%nodes(ppr)%open_lo) then
+                call push(patches, x%nodes(ppr)%open_lo, x%nodes(ppr)%close_hi, open_tag(x, ppr) // el // &
+                    "</" // xml_name(x, ppr) // ">")
+            else
+                call push(patches, x%nodes(ppr)%open_hi + 1, x%nodes(ppr)%open_hi, el)
+            end if
+        else
+            el = "<" // qualified(pre, "pPr") // ">" // el // "</" // qualified(pre, "pPr") // ">"
+            if (x%nodes(pe)%close_lo == x%nodes(pe)%open_lo) then
+                call push(patches, x%nodes(pe)%open_lo, x%nodes(pe)%close_hi, open_tag(x, pe) // el // &
+                    "</" // xml_name(x, pe) // ">")
+            else
+                call push(patches, x%nodes(pe)%open_hi + 1, x%nodes(pe)%open_hi, el)
+            end if
+        end if
+        call apply(d, part, patches, st)
+    end subroutine docx_para_style
+
+    function with_prop(x, rpr, pre, name, value) result(s)
+        !! A w:rPr like rpr (0 for none) with property `name` set, its
+        !! children kept in schema order.
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: rpr
+        character(*), intent(in) :: pre, name, value
+        character(len=:), allocatable :: s, el, tag
+        integer :: c, rank_new
+        logical :: placed
+        rank_new = rank(name)
+        el = "<" // qualified(pre, name)
+        if (len(value) > 0) el = el // " " // qualified(pre, "val") // '="' // xml_escape(value, .true.) // '"'
+        el = el // "/>"
+        tag = qualified(pre, "rPr")
+        if (rpr > 0) tag = xml_name(x, rpr)
+        s = "<" // tag // ">"
+        placed = .false.
+        if (rpr > 0) then
+            c = x%nodes(rpr)%first
+            do while (c > 0)
+                if (x%nodes(c)%kind == XML_ELEMENT) then
+                    if (.not. placed .and. rank(xml_local(x, c)) > rank_new) then
+                        s = s // el
+                        placed = .true.
+                    end if
+                    if (xml_local(x, c) /= name) s = s // x%text(x%nodes(c)%open_lo:x%nodes(c)%close_hi)
+                end if
+                c = x%nodes(c)%next
+            end do
+        end if
+        if (.not. placed) s = s // el
+        s = s // "</" // tag // ">"
+    end function with_prop
+
+    integer function rank(local)
+        !! Position in w:rPr's schema order; extensions and the change record
+        !! come last.
+        character(*), intent(in) :: local
+        integer :: k
+        rank = 900
+        if (local == "rPrChange") rank = 999
+        do k = 1, size(RPR_ORDER)
+            if (trim(RPR_ORDER(k)) == local) rank = k
+        end do
+    end function rank
 
     ! --- places ----------------------------------------------------------------
 
