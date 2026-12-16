@@ -11,7 +11,7 @@ module ooxml_docx
     use ooxml_xml, only: xml_doc_t, xml_parse, xml_child, xml_next, xml_attr, xml_local, xml_is, &
         xml_content, xml_ns_number, xml_has_attr, XML_ELEMENT
     use ooxml_package, only: package_t, package_open, package_part, package_rels, package_main, rel_t, &
-        REL_STYLES, REL_SETTINGS, REL_FONT_TABLE, REL_NUMBERING, REL_THEME, REL_HEADER, REL_FOOTER, REL_HYPERLINK, REL_IMAGE
+        REL_STYLES, REL_SETTINGS, REL_FONT_TABLE, REL_FOOTNOTES, REL_ENDNOTES, REL_NUMBERING, REL_THEME, REL_HEADER, REL_FOOTER, REL_HYPERLINK, REL_IMAGE
     use ooxml_props, only: rprops_t, pprops_t, tcprops_t, merge_r, merge_p, merge_tc, read_rprops, &
         read_pprops, read_tcprops, border_t, UNSET, twips, hex_color, on_off, EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, &
         EDGE_RIGHT, EDGE_INSIDE_H, EDGE_INSIDE_V
@@ -57,7 +57,16 @@ module ooxml_docx
         integer(int64) :: line_w = 0, insets(4) = [91440_int64, 45720_int64, 91440_int64, 45720_int64]
         integer, allocatable :: blocks(:)
         integer :: box_node = 0, box_part = 0
+        integer :: note = 0                 ! a footnote or endnote reference: its note
     end type run_t
+
+    type, public :: note_t
+        !! A footnote or endnote: its id in its part, number as referenced,
+        !! whether it is an endnote, and its blocks.
+        integer :: id = 0, number = 0
+        logical :: endnote = .false.
+        integer, allocatable :: blocks(:)
+    end type note_t
 
     type, public :: para_t
         type(pprops_t) :: pp
@@ -204,6 +213,9 @@ module ooxml_docx
         ! ("roman", "swiss", "modern", "script", "decorative", "auto").
         character(len=64), allocatable :: font_names(:), font_alts(:), font_classes(:)
         integer :: w = 0, mc = 0, footnote_count = 0
+        type(note_t), allocatable :: notes(:)
+        integer :: n_notes = 0
+        integer :: note_now = 0             ! the note being read, for its w:footnoteRef
         ! Word's compatibility mode (15 for Word 2013 and later); before 15
         ! a table's left edge sits a cell margin left of its indent.
         integer :: compat = 12
@@ -273,6 +285,8 @@ contains
         do k = 1, size(d%sections)
             call load_header_footer(d, k)
         end do
+        call load_notes(d, REL_FOOTNOTES, .false.)
+        call load_notes(d, REL_ENDNOTES, .true.)
     end subroutine docx_open
 
     ! --- parts, theme, styles, numbering -------------------------------------
@@ -1170,13 +1184,22 @@ contains
                         call text%add("-")
                     else if (xml_is(x, c, d%w, "sym")) then
                         call text%add(bullet(utf8_encode(hex_value(xml_attr(x, c, "char")))))
+                    else if (xml_is(x, c, d%w, "footnoteRef") .or. xml_is(x, c, d%w, "endnoteRef")) then
+                        ! a note's own number mark
+                        call flush()
+                        if (d%note_now > 0) then
+                            crp = rp
+                            if (crp%valign == UNSET) crp%valign = 1
+                            call add_run(d, RUN_TEXT, itoa(d%notes(d%note_now)%number), crp, part, r, link)
+                        end if
                     else if (xml_is(x, c, d%w, "footnoteReference") .or. &
                         xml_is(x, c, d%w, "endnoteReference")) then
                         call flush()
-                        d%footnote_count = d%footnote_count + 1
+                        call add_note(d, twips(x, c, "id"), xml_local(x, c) == "endnoteReference")
                         crp = rp
-                        crp%valign = 1
-                        call add_run(d, RUN_TEXT, itoa(d%footnote_count), crp, part, r, link)
+                        if (crp%valign == UNSET) crp%valign = 1
+                        call add_run(d, RUN_TEXT, note_label(d, d%n_notes), crp, part, r, link)
+                        d%runs(d%n_runs)%note = d%n_notes
                     else if (xml_is(x, c, d%w, "drawing")) then
                         call flush()
                         call parse_drawing(d, part, c, rp, r, link)
@@ -1612,6 +1635,86 @@ contains
             d%field_result = .true.
         end if
     end subroutine add_run
+
+    subroutine add_note(d, id, endnote)
+        !! A note referenced here, numbered in order of reference per kind.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: id
+        logical, intent(in) :: endnote
+        type(note_t), allocatable :: grown(:)
+        integer :: k, number
+        if (.not. allocated(d%notes)) allocate (d%notes(8))
+        if (d%n_notes == size(d%notes)) then
+            allocate (grown(2 * d%n_notes))
+            grown(1:d%n_notes) = d%notes(1:d%n_notes)
+            call move_alloc(grown, d%notes)
+        end if
+        number = 1
+        do k = 1, d%n_notes
+            if (d%notes(k)%endnote .eqv. endnote) number = number + 1
+        end do
+        d%n_notes = d%n_notes + 1
+        d%notes(d%n_notes) = note_t(id=id, number=number, endnote=endnote)
+        allocate (d%notes(d%n_notes)%blocks(0))
+        d%footnote_count = d%footnote_count + 1
+    end subroutine add_note
+
+    function note_label(d, k) result(s)
+        !! Footnotes count 1, 2, 3; endnotes i, ii, iii as in Word.
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: k
+        character(len=:), allocatable :: s
+        if (d%notes(k)%endnote) then
+            s = lower_roman(d%notes(k)%number)
+        else
+            s = itoa(d%notes(k)%number)
+        end if
+    end function note_label
+
+    function lower_roman(n) result(r)
+        integer, intent(in) :: n
+        character(len=:), allocatable :: r
+        integer, parameter :: VALS(13) = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+        character(len=2), parameter :: SYMS(13) = ["m ", "cm", "d ", "cd", "c ", "xc", "l ", "xl", &
+            "x ", "ix", "v ", "iv", "i "]
+        integer :: k, rest
+        r = ""
+        rest = max(1, n)
+        do k = 1, 13
+            do while (rest >= VALS(k))
+                r = r // trim(SYMS(k))
+                rest = rest - VALS(k)
+            end do
+        end do
+    end function lower_roman
+
+    subroutine load_notes(d, rtype, endnote)
+        !! The texts of the referenced notes of one kind, in their part.
+        type(docx_t), intent(inout) :: d
+        character(*), intent(in) :: rtype
+        logical, intent(in) :: endnote
+        character(len=:), allocatable :: name
+        type(status_t) :: st
+        integer :: j, c, id, k
+        name = rel_target(d, 1, "", rtype)
+        if (len(name) == 0 .or. d%n_notes == 0) return
+        call add_part(d, name, st)
+        if (.not. st%ok()) return
+        j = d%n_parts
+        c = d%parts(j)%xml%nodes(d%parts(j)%xml%root)%first
+        do while (c > 0)
+            if (d%parts(j)%xml%nodes(c)%kind == XML_ELEMENT) then
+                id = twips(d%parts(j)%xml, c, "id")
+                do k = 1, d%n_notes
+                    if (d%notes(k)%id /= id .or. (d%notes(k)%endnote .neqv. endnote)) cycle
+                    d%note_now = k
+                    call parse_blocks(d, j, c, d%notes(k)%blocks, rprops_t(), pprops_t())
+                    d%note_now = 0
+                end do
+            end if
+            c = d%parts(j)%xml%nodes(c)%next
+        end do
+    end subroutine load_notes
 
     function computed_field(code) result(kind)
         !! The kind of a field whose value layout computes, from its code.

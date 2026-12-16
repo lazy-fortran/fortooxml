@@ -29,6 +29,10 @@ module ooxml_package
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
     character(*), parameter, public :: REL_HEADER = &
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"
+    character(*), parameter, public :: REL_FOOTNOTES = &
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes"
+    character(*), parameter, public :: REL_ENDNOTES = &
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes"
     character(*), parameter, public :: REL_FOOTER = &
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer"
 
