@@ -259,6 +259,7 @@ contains
             call check(d%runs(d%paras(k)%first_run)%rp%bold == 1, "first row bold from the style")
             k = d%blocks(t%rows(2)%cells(1)%blocks(1))%index
             call check(d%runs(d%paras(k)%first_run)%rp%bold /= 1, "other rows not bold")
+            call check(d%paras(k)%pp%widow_control == UNSET, "widow control unset without w:widowControl")
             call check(d%runs(d%paras(k)%first_run)%rp%cjk_lang == 1 .and. &
                 d%runs(d%paras(k)%first_run)%rp%cjk_font == 1, "East Asian language and font from the defaults")
         end associate

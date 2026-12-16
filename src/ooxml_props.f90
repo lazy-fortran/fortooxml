@@ -55,6 +55,7 @@ module ooxml_props
         integer :: space_before = UNSET, space_after = UNSET
         integer :: line = UNSET, line_rule = UNSET   ! auto: 240ths of a line
         integer :: keep_next = UNSET, keep_lines = UNSET, page_break_before = UNSET
+        integer :: widow_control = UNSET    ! Word keeps two lines together when unset
         integer :: contextual = UNSET
         integer :: outline = UNSET
         integer :: num_id = UNSET, ilvl = UNSET
@@ -111,6 +112,7 @@ contains
         p%line_rule = pick(base%line_rule, over%line_rule)
         p%keep_next = pick(base%keep_next, over%keep_next)
         p%keep_lines = pick(base%keep_lines, over%keep_lines)
+        p%widow_control = pick(base%widow_control, over%widow_control)
         p%page_break_before = pick(base%page_break_before, over%page_break_before)
         p%contextual = pick(base%contextual, over%contextual)
         p%outline = pick(base%outline, over%outline)
@@ -343,6 +345,7 @@ contains
         end if
         p%keep_next = on_off(doc, xml_child(doc, ppr, w, "keepNext"))
         p%keep_lines = on_off(doc, xml_child(doc, ppr, w, "keepLines"))
+        p%widow_control = on_off(doc, xml_child(doc, ppr, w, "widowControl"))
         p%page_break_before = on_off(doc, xml_child(doc, ppr, w, "pageBreakBefore"))
         p%contextual = on_off(doc, xml_child(doc, ppr, w, "contextualSpacing"))
         p%outline = twips(doc, xml_child(doc, ppr, w, "outlineLvl"), "val")
