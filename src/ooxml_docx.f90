@@ -1032,17 +1032,19 @@ contains
         !! their paragraph so that its runs stay together.
         type(docx_t), intent(inout) :: d
         integer, intent(in) :: first, last
-        integer :: j, before
+        integer :: j, before, box_part, box_node
         integer, allocatable :: blocks(:)
         do j = first, last
             if (d%runs(j)%kind /= RUN_BOX .or. d%runs(j)%box_node == 0) cycle
             allocate (blocks(0))
             before = d%n_paras
-            call parse_blocks(d, d%runs(j)%box_part, d%runs(j)%box_node, blocks, rprops_t(), &
-                pprops_t())
+            ! copies: reading the box may grow d%runs
+            box_part = d%runs(j)%box_part
+            box_node = d%runs(j)%box_node
+            d%runs(j)%box_node = 0
+            call parse_blocks(d, box_part, box_node, blocks, rprops_t(), pprops_t())
             d%paras(before + 1:d%n_paras)%in_box = .true.
             call move_alloc(blocks, d%runs(j)%blocks)
-            d%runs(j)%box_node = 0
         end do
     end subroutine read_boxes
 
