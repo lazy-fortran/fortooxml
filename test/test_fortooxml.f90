@@ -476,6 +476,8 @@ contains
             '<w:p><w:r><w:t xml:space="preserve">so </w:t></w:r><m:oMath xmlns:m="http://schemas.' // &
             'openxmlformats.org/officeDocument/2006/math"><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e>' // &
             '<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath></w:p>' // &
+            '<w:p><w:pPr><w:spacing w:before="100" w:beforeAutospacing="1" w:after="100" ' // &
+            'w:afterAutospacing="1"/></w:pPr><w:r><w:t>web</w:t></w:r></w:p>' // &
             '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr><w:rPr><w:b/>' // &
             '<w:sz w:val="30"/></w:rPr></w:pPr><w:r><w:t>y</w:t></w:r></w:p>' // &
             '</w:body></w:document>'))
@@ -511,7 +513,9 @@ contains
             call check(r%kind == RUN_MATH .and. .not. r%display .and. r%text == "x2", "an inline equation")
             call check(d%math%nodes(d%math%nodes(r%math)%kids(1))%kind == M_SUP, "its superscript")
         end associate
-        call check(d%paras(body(10))%label_rp%bold == 1 .and. d%paras(body(10))%label_rp%size == 30, &
+        call check(d%paras(body(10))%pp%space_before == 280 .and. d%paras(body(10))%pp%space_after == 280 .and. &
+            d%paras(body(10))%pp%auto_before == 1, "HTML's automatic spacing of 14 pt")
+        call check(d%paras(body(11))%label_rp%bold == 1 .and. d%paras(body(11))%label_rp%size == 30, &
             "a number in the paragraph mark's formatting")
     end subroutine check_lists
 
