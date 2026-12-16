@@ -25,6 +25,7 @@ program test_fortooxml
     call check_format()
     call check_track()
     call check_tables_pictures()
+    call check_binding()
     call check_helpy()
     write (*, '(a, i0, a, i0, a)') "fortooxml: ", checked, " checks, ", failures, " failures"
     if (failures > 0) error stop 1
@@ -758,6 +759,55 @@ contains
             b(k) = transfer(s(k:k), b(k))
         end do
     end function str_bytes
+
+    subroutine check_binding()
+        !! A title control bound to the core properties: typing and deleting
+        !! in it change the stored title, which Word shows on opening, and
+        !! Enter cannot split the one-paragraph control.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSW = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        character(*), parameter :: CORE = 'http://schemas.openxmlformats.org/package/2006/metadata/core-properties'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(docx_t) :: d
+        type(status_t) :: st
+        character(len=:), allocatable :: core_xml
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' // &
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.' // &
+            'relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' // &
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.' // &
+            'openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/' // &
+            'relationships/officeDocument" Target="word/document.xml"/></Relationships>'))
+        call zip_add(z, "docProps/core.xml", str_to_bytes('<?xml version="1.0"?><cp:coreProperties ' // &
+            'xmlns:cp="' // CORE // '" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Old title' // &
+            '</dc:title></cp:coreProperties>'))
+        call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // NSW // &
+            '><w:body><w:sdt><w:sdtPr><w:alias w:val="Title"/><w:id w:val="1"/><w:dataBinding ' // &
+            'w:prefixMappings="xmlns:ns0=''http://purl.org/dc/elements/1.1/'' xmlns:ns1=''' // CORE // &
+            '''" w:xpath="/ns1:coreProperties[1]/ns0:title[1]" w:storeItemID=' // &
+            '"{6C3C8BC8-F283-45AE-878A-BAB7291924A1}"/><w:text/></w:sdtPr><w:sdtContent><w:p><w:r>' // &
+            '<w:t>Old title</w:t></w:r></w:p></w:sdtContent></w:sdt><w:p><w:r><w:t>Body</w:t></w:r></w:p>' // &
+            '</w:body></w:document>'))
+        call zip_finish(z, bytes)
+        call docx_open(bytes, d, st)
+        call check(st%ok() .and. docx_para_text(d, 1) == "Old title", "a bound title control")
+        call docx_insert(d, edit_place_t(1, d%paras(1)%first_run, 0), "New ", st)
+        call package_part(d%pkg, "docProps/core.xml", core_xml, st)
+        call check(index(core_xml, "<dc:title>New Old title</dc:title>") > 0, "typing changes the bound title")
+        call docx_delete(d, edit_place_t(1, d%paras(1)%first_run, 0), edit_place_t(1, d%paras(1)%first_run, 4), st)
+        call package_part(d%pkg, "docProps/core.xml", core_xml, st)
+        call check(index(core_xml, "<dc:title>Old title</dc:title>") > 0, "deleting changes it back")
+        call docx_split(d, edit_place_t(1, d%paras(1)%first_run, 3), st)
+        call check(.not. st%ok() .and. d%n_paras == 2, "Enter cannot split a plain-text control")
+        call docx_insert(d, edit_place_t(2, d%paras(2)%first_run, 0), "x", st)
+        call package_part(d%pkg, "docProps/core.xml", core_xml, st)
+        call check(index(core_xml, "<dc:title>Old title</dc:title>") > 0, "text outside the control leaves the data")
+    end subroutine check_binding
 
     function item(num, level) result(x)
         integer, intent(in) :: num, level
