@@ -513,8 +513,8 @@ contains
             call check(r%kind == RUN_MATH .and. .not. r%display .and. r%text == "x2", "an inline equation")
             call check(d%math%nodes(d%math%nodes(r%math)%kids(1))%kind == M_SUP, "its superscript")
         end associate
-        call check(d%paras(body(10))%pp%space_before == 280 .and. d%paras(body(10))%pp%space_after == 280 .and. &
-            d%paras(body(10))%pp%auto_before == 1, "HTML's automatic spacing of 14 pt")
+        call check(d%paras(body(10))%pp%auto_before == 1 .and. d%paras(body(10))%pp%auto_after == 1 .and. &
+            .not. d%no_html_spacing, "HTML's automatic spacing")
         call check(d%paras(body(11))%label_rp%bold == 1 .and. d%paras(body(11))%label_rp%size == 30, &
             "a number in the paragraph mark's formatting")
     end subroutine check_lists

@@ -283,6 +283,8 @@ module ooxml_docx
         ! a line may leave free before a word is hyphenated), capitals
         ! excluded, and the most hyphens in a row (0 any number)
         logical :: auto_hyphens = .false., no_caps_hyphens = .false.
+        ! w:doNotUseHTMLParagraphAutoSpacing: automatic spacing switched off
+        logical :: no_html_spacing = .false.
         integer :: hyphen_zone = 360, hyphen_limit = 0
         type(math_t) :: math                ! equations of all RUN_MATH runs
         type(comment_t), allocatable :: comments(:)
@@ -546,6 +548,7 @@ contains
             if (x%nodes(k)%kind /= XML_ELEMENT) cycle
             if (xml_local(x, k) == "evenAndOddHeaders") d%even_odd = on_off(x, k) == 1
             if (xml_local(x, k) == "autoHyphenation") d%auto_hyphens = on_off(x, k) == 1
+            if (xml_local(x, k) == "doNotUseHTMLParagraphAutoSpacing") d%no_html_spacing = on_off(x, k) == 1
             if (xml_local(x, k) == "doNotHyphenateCaps") d%no_caps_hyphens = on_off(x, k) == 1
             if (xml_local(x, k) == "hyphenationZone") then
                 v = twips(x, k, "val")
@@ -1151,7 +1154,7 @@ contains
         k = d%n_paras
         associate (x => d%parts(part)%xml)
             ppr = xml_child(x, p, d%w, "pPr")
-            direct = read_pprops(x, ppr, d%w, paragraph=.true.)
+            direct = read_pprops(x, ppr, d%w)
             sect = xml_child(x, ppr, d%w, "sectPr")
         end associate
         srp = merge_r(d%default_rp, base_rp)
