@@ -5,9 +5,11 @@ module ooxml_edit
     !! XML of one part around the runs' elements, stores the part in the
     !! package and reads the document again, so that every other byte and
     !! part stays as it was.
-    use fortstd, only: status_t, status_fail, builder_t, STD_ERR_ARGUMENT
+    use iso_fortran_env, only: int8, int64
+    use fortstd, only: status_t, status_fail, builder_t, bytes_to_str, STD_ERR_ARGUMENT
     use ooxml_xml, only: xml_doc_t, xml_patch_t, xml_serialize, xml_escape, xml_name, xml_local, xml_child, xml_attr, XML_ELEMENT
-    use ooxml_package, only: package_t, package_replace, package_save
+    use ooxml_package, only: package_t, package_replace, package_save, package_has, package_add_rel, &
+        package_add_default, REL_IMAGE
     use ooxml_docx, only: docx_t, run_t, docx_load, RUN_TEXT, CHANGE_INSERT, CHANGE_DELETE
     implicit none
     private
@@ -17,9 +19,16 @@ module ooxml_edit
     end type edit_place_t
 
     public :: docx_insert, docx_delete, docx_split, docx_restore, docx_save, docx_reload, &
-        docx_place_index, docx_place_at, docx_format, docx_para_style, docx_review
+        docx_place_index, docx_place_at, docx_format, docx_para_style, docx_review, &
+        docx_insert_picture, docx_insert_row, docx_delete_row, docx_next_cell
 
-    integer :: last_id = 0      ! the last id given to a tracked change
+    integer :: last_id = 0      ! the last id given to a tracked change or drawing
+
+    character(*), parameter :: WP_NS = 'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/' // &
+        'wordprocessingDrawing"', A_NS = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"', &
+        PIC_NS = 'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"', &
+        R_NS = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"', &
+        PIC_URI = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 
     ! w:rPr children in schema order (CT_RPr), which Word requires
     character(len=16), parameter :: RPR_ORDER(38) = [character(len=16) :: "rStyle", "rFonts", &
@@ -607,18 +616,7 @@ contains
         character(len=8) :: day
         character(len=10) :: time
         character(len=12) :: id
-        integer :: e, v, ios
-        character(len=:), allocatable :: a
-        do e = 1, x%n
-            if (x%nodes(e)%kind /= XML_ELEMENT) cycle
-            a = xml_attr(x, e, "id")
-            if (len(a) == 0 .or. len(a) > 9) cycle
-            if (verify(a, "0123456789") /= 0) cycle
-            read (a, *, iostat=ios) v
-            if (ios == 0) last_id = max(last_id, v)
-        end do
-        last_id = last_id + 1
-        write (id, '(i0)') last_id
+        write (id, '(i0)') next_id(x)
         call date_and_time(day, time)
         s = "<" // qualified(pre, name) // " " // qualified(pre, "id") // '="' // trim(id) // '" ' // &
             qualified(pre, "author") // '="' // xml_escape(author, .true.) // '" ' // qualified(pre, "date") // &
@@ -781,6 +779,352 @@ contains
             if (.not. inside) call push_patch(kept, patches(i))
         end do
     end function outermost
+
+    subroutine docx_insert_picture(d, at, bytes, ext, cx, cy, st)
+        !! A picture inline at a place: `bytes` of an image with file
+        !! extension `ext` (png, jpeg, gif, bmp), shown cx by cy EMU, stored
+        !! as a new media part.
+        type(docx_t), intent(inout) :: d
+        type(edit_place_t), intent(in) :: at
+        integer(int8), intent(in) :: bytes(:)
+        character(*), intent(in) :: ext
+        integer(int64), intent(in) :: cx, cy
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: media, folder, id, ctype, run, size
+        character(len=12) :: num
+        integer :: n, part, slash, pid
+        type(edit_place_t) :: p
+        p = normal(d, at)
+        if (p%para < 1 .or. p%para > d%n_paras) then
+            st = status_fail(STD_ERR_ARGUMENT, "no paragraph for the picture")
+            return
+        end if
+        select case (ext)
+        case ("png")
+            ctype = "image/png"
+        case ("jpg", "jpeg")
+            ctype = "image/jpeg"
+        case ("gif")
+            ctype = "image/gif"
+        case ("bmp")
+            ctype = "image/bmp"
+        case default
+            st = status_fail(STD_ERR_ARGUMENT, "pictures of type " // ext // " are not supported")
+            return
+        end select
+        n = 0
+        do
+            n = n + 1
+            write (num, '(i0)') n
+            media = "word/media/picture" // trim(num) // "." // ext
+            if (.not. package_has(d%pkg, media)) exit
+        end do
+        call package_replace(d%pkg, media, bytes_to_str(bytes))
+        call package_add_default(d%pkg, ext, ctype)
+        part = d%paras(p%para)%part
+        slash = index(d%parts(part)%name, "/", back=.true.)
+        folder = d%parts(part)%name(1:slash)
+        call package_add_rel(d%pkg, d%parts(part)%name, REL_IMAGE, media(len(folder) + 1:), id)
+        pid = next_id(d%parts(part)%xml)
+        write (num, '(i0)') pid
+        size = 'cx="' // itoa64(cx) // '" cy="' // itoa64(cy) // '"'
+        run = "<w:drawing><wp:inline " // WP_NS // ' distT="0" distB="0" distL="0" distR="0"><wp:extent ' // &
+            size // '/><wp:docPr id="' // trim(num) // '" name="Picture ' // trim(num) // '"/>' // &
+            "<a:graphic " // A_NS // '><a:graphicData uri="' // PIC_URI // '"><pic:pic ' // PIC_NS // &
+            '><pic:nvPicPr><pic:cNvPr id="0" name="' // media(index(media, "/", back=.true.) + 1:) // '"/><pic:cNvPicPr/></pic:nvPicPr>' // &
+            "<pic:blipFill><a:blip " // R_NS // ' r:embed="' // id // '"/><a:stretch><a:fillRect/>' // &
+            '</a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext ' // size // &
+            '/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>' // &
+            "</a:graphicData></a:graphic></wp:inline></w:drawing>"
+        call insert_content(d, p, run, st)
+    end subroutine docx_insert_picture
+
+    subroutine insert_content(d, p, content, st)
+        !! Run content (XML with the w prefix) in a run of its own at a place,
+        !! in the formatting of the run there.
+        type(docx_t), intent(inout) :: d
+        type(edit_place_t), intent(in) :: p
+        character(*), intent(in) :: content
+        type(status_t), intent(out) :: st
+        type(xml_doc_t) :: x
+        type(xml_patch_t), allocatable :: patches(:)
+        type(run_t) :: r
+        integer :: part, pe, wr, rpr
+        character(len=:), allocatable :: pre, rold, close, open, body
+        part = d%paras(p%para)%part
+        x = d%parts(part)%xml
+        allocate (patches(0))
+        if (p%run == 0) then
+            pe = d%paras(p%para)%node
+            pre = prefix(x, pe)
+            body = "<" // qualified(pre, "r") // ">" // with_prefix(content, pre) // "</" // qualified(pre, "r") // ">"
+            if (x%nodes(pe)%close_lo == x%nodes(pe)%open_lo) then
+                call push(patches, x%nodes(pe)%open_lo, x%nodes(pe)%close_hi, open_tag(x, pe) // body // &
+                    "</" // xml_name(x, pe) // ">")
+            else
+                call push(patches, x%nodes(pe)%close_lo, x%nodes(pe)%close_lo - 1, body)
+            end if
+        else if (.not. editable(d, p%run)) then
+            st = status_fail(STD_ERR_ARGUMENT, "generated text cannot be edited")
+            return
+        else
+            r = d%runs(p%run)
+            wr = r%node
+            pre = prefix(x, wr)
+            rold = ""
+            rpr = xml_child(x, wr, d%w, "rPr")
+            if (rpr > 0) rold = x%text(x%nodes(rpr)%open_lo:x%nodes(rpr)%close_hi)
+            close = "</" // xml_name(x, wr) // ">"
+            open = "<" // xml_name(x, wr) // ">"
+            body = close // open // rold // with_prefix(content, pre) // close // open // rold
+            if (r%kind == RUN_TEXT) then
+                call push_patch(patches, span_patch(d, p%run, r%text(1:p%offset) // achar(0) // &
+                    r%text(p%offset + 1:), "", body))
+            else if (p%offset == 0) then
+                call push(patches, x%nodes(r%t_first)%open_lo, x%nodes(r%t_first)%open_lo - 1, body)
+            else
+                call push(patches, x%nodes(r%t_last)%close_hi + 1, x%nodes(r%t_last)%close_hi, body)
+            end if
+        end if
+        call apply(d, part, patches, st)
+    end subroutine insert_content
+
+    function with_prefix(content, pre) result(s)
+        !! `content` written with prefix "w:" given the document's prefix.
+        character(*), intent(in) :: content, pre
+        character(len=:), allocatable :: s
+        integer :: k
+        s = content
+        if (pre == "w") return
+        s = ""
+        k = 1
+        do while (k <= len(content))
+            if (k + 2 <= len(content)) then
+                if (content(k:k + 2) == "<w:" .or. (k + 3 <= len(content) .and. content(k:min(k + 3, len(content))) &
+                    == "</w:")) then
+                    if (content(k + 1:k + 1) == "/") then
+                        s = s // "</" // qualified(pre, "")
+                        k = k + 4
+                    else
+                        s = s // "<" // qualified(pre, "")
+                        k = k + 3
+                    end if
+                    cycle
+                end if
+            end if
+            s = s // content(k:k)
+            k = k + 1
+        end do
+    end function with_prefix
+
+    subroutine docx_insert_row(d, para, below, st)
+        !! An empty row above or below the row that holds a paragraph, with
+        !! its row and cell properties (vertical merges left out) and each
+        !! cell's first paragraph's properties.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: para
+        logical, intent(in) :: below
+        type(status_t), intent(out) :: st
+        type(xml_doc_t) :: x
+        type(xml_patch_t), allocatable :: patches(:)
+        integer :: part, tr, c, tcpr, p, ppr, c2
+        character(len=:), allocatable :: pre, row
+        tr = ancestor(d, para, "tr")
+        if (tr == 0) then
+            st = status_fail(STD_ERR_ARGUMENT, "the caret is not in a table")
+            return
+        end if
+        part = d%paras(para)%part
+        x = d%parts(part)%xml
+        pre = prefix(x, tr)
+        row = "<" // qualified(pre, "tr") // ">"
+        c = xml_child(x, tr, d%w, "trPr")
+        if (c > 0) row = row // x%text(x%nodes(c)%open_lo:x%nodes(c)%close_hi)
+        c = x%nodes(tr)%first
+        do while (c > 0)
+            if (x%nodes(c)%kind == XML_ELEMENT) then
+                if (xml_local(x, c) == "tc") then
+                    row = row // "<" // qualified(pre, "tc") // ">"
+                    tcpr = xml_child(x, c, d%w, "tcPr")
+                    if (tcpr > 0) row = row // without(x, tcpr, xml_child(x, tcpr, d%w, "vMerge"))
+                    row = row // "<" // qualified(pre, "p") // ">"
+                    p = xml_child(x, c, d%w, "p")
+                    if (p > 0) then
+                        ppr = xml_child(x, p, d%w, "pPr")
+                        if (ppr > 0) then
+                            c2 = xml_child(x, ppr, d%w, "rPr")
+                            row = row // without(x, ppr, c2)
+                        end if
+                    end if
+                    row = row // "</" // qualified(pre, "p") // "></" // qualified(pre, "tc") // ">"
+                end if
+            end if
+            c = x%nodes(c)%next
+        end do
+        row = row // "</" // qualified(pre, "tr") // ">"
+        allocate (patches(0))
+        if (below) then
+            call push(patches, x%nodes(tr)%close_hi + 1, x%nodes(tr)%close_hi, row)
+        else
+            call push(patches, x%nodes(tr)%open_lo, x%nodes(tr)%open_lo - 1, row)
+        end if
+        call apply(d, part, patches, st)
+    end subroutine docx_insert_row
+
+    subroutine docx_delete_row(d, para, st)
+        !! The row that holds a paragraph removed; the table goes with its
+        !! last row.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: para
+        type(status_t), intent(out) :: st
+        type(xml_doc_t) :: x
+        type(xml_patch_t), allocatable :: patches(:)
+        integer :: part, tr, tbl, c, rows
+        tr = ancestor(d, para, "tr")
+        if (tr == 0) then
+            st = status_fail(STD_ERR_ARGUMENT, "the caret is not in a table")
+            return
+        end if
+        part = d%paras(para)%part
+        x = d%parts(part)%xml
+        tbl = x%nodes(tr)%parent
+        rows = 0
+        c = x%nodes(tbl)%first
+        do while (c > 0)
+            if (x%nodes(c)%kind == XML_ELEMENT) then
+                if (xml_local(x, c) == "tr") rows = rows + 1
+            end if
+            c = x%nodes(c)%next
+        end do
+        allocate (patches(0))
+        if (rows > 1 .or. xml_local(x, tbl) /= "tbl") then
+            call push(patches, x%nodes(tr)%open_lo, x%nodes(tr)%close_hi, "")
+        else
+            call push(patches, x%nodes(tbl)%open_lo, x%nodes(tbl)%close_hi, "")
+        end if
+        call apply(d, part, patches, st)
+    end subroutine docx_delete_row
+
+    integer function docx_next_cell(d, para, dir) result(k)
+        !! The first paragraph of the cell after (dir 1) or before (dir -1)
+        !! the cell that holds a paragraph, across rows; 0 at the table's ends.
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: para, dir
+        integer :: tc, tr, cell, row, part, p
+        k = 0
+        tc = ancestor(d, para, "tc")
+        if (tc == 0) return
+        part = d%paras(para)%part
+        associate (x => d%parts(part)%xml)
+            tr = x%nodes(tc)%parent
+            cell = sibling(x, tc, dir, "tc")
+            row = tr
+            do while (cell == 0)
+                row = sibling(x, row, dir, "tr")
+                if (row == 0) return
+                if (dir > 0) then
+                    cell = xml_child(x, row, d%w, "tc")
+                else
+                    cell = last_child(x, row, "tc")
+                end if
+            end do
+            p = xml_child(x, cell, d%w, "p")
+        end associate
+        do k = 1, d%n_paras
+            if (d%paras(k)%part == part .and. d%paras(k)%node == p) return
+        end do
+        k = 0
+    end function docx_next_cell
+
+    integer function ancestor(d, para, local) result(a)
+        !! The nearest enclosing element `local` of a paragraph, 0 if none.
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: para
+        character(*), intent(in) :: local
+        a = 0
+        if (para < 1 .or. para > d%n_paras) return
+        associate (x => d%parts(d%paras(para)%part)%xml)
+            a = x%nodes(d%paras(para)%node)%parent
+            do while (a > 0)
+                if (x%nodes(a)%kind == XML_ELEMENT) then
+                    if (xml_local(x, a) == local) return
+                    if (xml_local(x, a) == "body" .or. xml_local(x, a) == "txbxContent") exit
+                end if
+                a = x%nodes(a)%parent
+            end do
+        end associate
+        a = 0
+    end function ancestor
+
+    integer function sibling(x, e, dir, local) result(s)
+        !! The next (dir 1) or previous (dir -1) sibling element `local` of e.
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: e, dir
+        character(*), intent(in) :: local
+        integer :: c
+        s = 0
+        if (dir > 0) then
+            c = x%nodes(e)%next
+            do while (c > 0)
+                if (x%nodes(c)%kind == XML_ELEMENT) then
+                    if (xml_local(x, c) == local) then
+                        s = c
+                        return
+                    end if
+                end if
+                c = x%nodes(c)%next
+            end do
+        else
+            c = x%nodes(x%nodes(e)%parent)%first
+            do while (c > 0 .and. c /= e)
+                if (x%nodes(c)%kind == XML_ELEMENT) then
+                    if (xml_local(x, c) == local) s = c
+                end if
+                c = x%nodes(c)%next
+            end do
+        end if
+    end function sibling
+
+    integer function last_child(x, e, local) result(s)
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: e
+        character(*), intent(in) :: local
+        integer :: c
+        s = 0
+        c = x%nodes(e)%first
+        do while (c > 0)
+            if (x%nodes(c)%kind == XML_ELEMENT) then
+                if (xml_local(x, c) == local) s = c
+            end if
+            c = x%nodes(c)%next
+        end do
+    end function last_child
+
+    integer function next_id(x) result(id)
+        !! A number above every numeric id attribute of the part (and the
+        !! ids given before), for change marks and drawings.
+        type(xml_doc_t), intent(in) :: x
+        integer :: e, v, ios
+        character(len=:), allocatable :: a
+        do e = 1, x%n
+            if (x%nodes(e)%kind /= XML_ELEMENT) cycle
+            a = xml_attr(x, e, "id")
+            if (len(a) == 0 .or. len(a) > 9) cycle
+            if (verify(a, "0123456789") /= 0) cycle
+            read (a, *, iostat=ios) v
+            if (ios == 0) last_id = max(last_id, v)
+        end do
+        last_id = last_id + 1
+        id = last_id
+    end function next_id
+
+    pure function itoa64(v) result(s)
+        integer(int64), intent(in) :: v
+        character(len=:), allocatable :: s
+        character(len=24) :: buf
+        write (buf, '(i0)') v
+        s = trim(buf)
+    end function itoa64
 
     ! --- places ----------------------------------------------------------------
 
