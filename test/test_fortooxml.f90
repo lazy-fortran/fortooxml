@@ -232,7 +232,18 @@ contains
             NSW // '><w:body><w:tbl><w:tblPr><w:tblStyle w:val="Table"/><w:tblW w:type="pct" ' // &
             'w:w="5000"/><w:tblLayout w:type="fixed"/><w:tblLook w:firstRow="1" w:val="0000"/>' // &
             '</w:tblPr><w:tblGrid><w:gridCol w:w="1980"/><w:gridCol w:w="1980"/></w:tblGrid>' // &
-            row // row // row // '</w:tbl><w:sectPr/></w:body></w:document>'))
+            row // row // row // '</w:tbl>' // &
+            '<w:p><w:pPr><w:rPr><w:sz w:val="40"/></w:rPr><w:sectPr><w:type w:val="nextPage"/>' // &
+            '</w:sectPr></w:pPr></w:p>' // &
+            '<w:p><w:r><w:drawing><wp:anchor behindDoc="1" xmlns:wp="http://schemas.openxmlformats.org/' // &
+            'drawingml/2006/wordprocessingDrawing"><wp:positionH relativeFrom="page"><wp:align>right' // &
+            '</wp:align></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>12700' // &
+            '</wp:posOffset></wp:positionV><wp:extent cx="914400" cy="457200"/><wp:wrapTopAndBottom/>' // &
+            '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData>' // &
+            '<a:blip r:embed="rIdX" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/' // &
+            'relationships"/></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>' // &
+            '<w:sectPr><w:type w:val="continuous"/><w:cols w:num="2" w:space="360"/></w:sectPr>' // &
+            '</w:body></w:document>'))
         call zip_finish(z, bytes)
         call docx_open(bytes, d, st)
         call check(st%ok(), "pandoc table opens")
@@ -266,6 +277,21 @@ contains
         call check(d%sections(1)%page_w == 11906 .and. d%sections(1)%page_h == 16838, &
             "A4 without a page size")
         call check(d%compat == 12, "compatibility mode before Word 2013 without settings")
+        call check(size(d%sections) == 2, "a paragraph's sectPr ends a section")
+        if (size(d%sections) == 2) then
+            call check(trim(d%sections(2)%start) == "continuous" .and. d%sections(2)%columns == 2 &
+                .and. d%sections(2)%column_space == 360, "continuous section with two columns")
+            call check(trim(d%sections(1)%start) == "nextPage" .and. d%sections(1)%columns == 1, &
+                "first section on a new page, one column")
+        end if
+        k = d%n_paras - 1
+        call check(d%paras(k)%mark%size == 40 .and. d%paras(k)%n_runs == 0, &
+            "an empty paragraph's mark keeps its own size")
+        k = d%paras(d%n_paras)%first_run
+        call check(d%runs(k)%floating .and. trim(d%runs(k)%h_rel) == "page" .and. &
+            trim(d%runs(k)%h_align) == "right" .and. trim(d%runs(k)%v_rel) == "paragraph" .and. &
+            d%runs(k)%v_off == 12700 .and. trim(d%runs(k)%wrap) == "topAndBottom" .and. d%runs(k)%behind, &
+            "anchored picture: position, wrapping and stacking")
     end subroutine check_table_style
 
     subroutine check_helpy()

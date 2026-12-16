@@ -37,6 +37,15 @@ module ooxml_docx
         character(len=:), allocatable :: image, link
         integer(int64) :: cx = 0, cy = 0
         logical :: floating = .false.
+        ! Anchored pictures: offsets in EMU from the frame named by `*_rel`
+        ! ("page", "margin", "column", "paragraph", ...), or an alignment
+        ! ("left", "center", "right", "top", "bottom") instead; the wrapping
+        ! ("none", "square", "tight", "through", "topAndBottom") and whether
+        ! the picture lies behind the text.
+        character(len=16) :: h_rel = "column", v_rel = "paragraph", h_align = "", v_align = ""
+        character(len=16) :: wrap = "none"
+        integer(int64) :: h_off = 0, v_off = 0
+        logical :: behind = .false.
     end type run_t
 
     type, public :: para_t
@@ -103,6 +112,10 @@ module ooxml_docx
         integer :: page_w = 11906, page_h = 16838
         integer :: top = 1440, bottom = 1440, left = 1440, right = 1440
         integer :: header = 708, footer = 708
+        ! How the section starts ("nextPage", "continuous", "evenPage",
+        ! "oddPage", "nextColumn"), its columns and the space between them.
+        character(len=16) :: start = "nextPage"
+        integer :: columns = 1, column_space = 720
         integer :: last_block = 0      ! last body block of the section
         integer, allocatable :: header_blocks(:), footer_blocks(:)
         character(len=:), allocatable :: header_part, footer_part
@@ -724,6 +737,11 @@ contains
                 if (twips(x, e, "right") /= UNSET) s%right = twips(x, e, "right")
                 if (twips(x, e, "header") /= UNSET) s%header = twips(x, e, "header")
                 if (twips(x, e, "footer") /= UNSET) s%footer = twips(x, e, "footer")
+                e = xml_child(x, sect, d%w, "type")
+                if (e > 0) s%start = xml_attr(x, e, "val", "nextPage")
+                e = xml_child(x, sect, d%w, "cols")
+                if (twips(x, e, "num") /= UNSET) s%columns = max(1, twips(x, e, "num"))
+                if (twips(x, e, "space") /= UNSET) s%column_space = max(0, twips(x, e, "space"))
             end associate
         end if
         allocate (s%header_blocks(0), s%footer_blocks(0))
@@ -819,7 +837,10 @@ contains
         d%paras(k) = para_t(part=part, node=p, first_run=d%n_runs + 1)
         d%paras(k)%pp = merge_p(styled, direct)
         d%paras(k)%pp%style = direct%style
-        d%paras(k)%mark = srp
+        ! the paragraph mark's own run properties size an empty paragraph
+        associate (x => d%parts(part)%xml)
+            d%paras(k)%mark = merge_r(srp, read_rprops(x, xml_child(x, ppr, d%w, "rPr"), d%w))
+        end associate
         d%paras(k)%label = ""
         call numbering_of(d, d%paras(k)%pp%num_id, max(0, d%paras(k)%pp%ilvl), num, abs)
         if (num > 0) then
@@ -1043,12 +1064,69 @@ contains
             call add_run(d, RUN_IMAGE, "", rp, part, r, link)
             d%runs(d%n_runs)%image = target
             d%runs(d%n_runs)%floating = xml_local(x, holder) == "anchor"
+            if (d%runs(d%n_runs)%floating) call read_anchor(x, holder, d%runs(d%n_runs))
             if (ext > 0) then
                 d%runs(d%n_runs)%cx = big_attr(x, ext, "cx")
                 d%runs(d%n_runs)%cy = big_attr(x, ext, "cy")
             end if
         end associate
     end subroutine parse_drawing
+
+    subroutine read_anchor(x, anchor, run)
+        !! Position, wrapping and stacking of a `wp:anchor` element.
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: anchor
+        type(run_t), intent(inout) :: run
+        integer :: k, c
+        character(len=:), allocatable :: name, digits
+        run%behind = xml_attr(x, anchor, "behindDoc") == "1" .or. xml_attr(x, anchor, "behindDoc") == "true"
+        k = x%nodes(anchor)%first
+        do while (k > 0)
+            if (x%nodes(k)%kind == XML_ELEMENT) then
+                name = xml_local(x, k)
+                select case (name)
+                case ("positionH", "positionV")
+                    c = x%nodes(k)%first
+                    do while (c > 0)
+                        if (x%nodes(c)%kind == XML_ELEMENT) then
+                            digits = trim(xml_content(x, c))
+                            if (name == "positionH") then
+                                run%h_rel = xml_attr(x, k, "relativeFrom", "column")
+                                if (xml_local(x, c) == "posOffset") run%h_off = to_big(digits)
+                                if (xml_local(x, c) == "align") run%h_align = digits
+                            else
+                                run%v_rel = xml_attr(x, k, "relativeFrom", "paragraph")
+                                if (xml_local(x, c) == "posOffset") run%v_off = to_big(digits)
+                                if (xml_local(x, c) == "align") run%v_align = digits
+                            end if
+                        end if
+                        c = x%nodes(c)%next
+                    end do
+                case ("wrapNone", "wrapSquare", "wrapTight", "wrapThrough", "wrapTopAndBottom")
+                    select case (name)
+                    case ("wrapNone")
+                        run%wrap = "none"
+                    case ("wrapSquare")
+                        run%wrap = "square"
+                    case ("wrapTight")
+                        run%wrap = "tight"
+                    case ("wrapThrough")
+                        run%wrap = "through"
+                    case ("wrapTopAndBottom")
+                        run%wrap = "topAndBottom"
+                    end select
+                end select
+            end if
+            k = x%nodes(k)%next
+        end do
+    contains
+        integer(int64) function to_big(s) result(v)
+            character(*), intent(in) :: s
+            integer :: ios
+            read (s, *, iostat=ios) v
+            if (ios /= 0) v = 0
+        end function to_big
+    end subroutine read_anchor
 
     integer(int64) function big_attr(x, node, name) result(v)
         type(xml_doc_t), intent(in) :: x
