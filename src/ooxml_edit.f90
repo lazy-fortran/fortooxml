@@ -7,9 +7,10 @@ module ooxml_edit
     !! part stays as it was.
     use iso_fortran_env, only: int8, int64
     use fortstd, only: status_t, status_fail, builder_t, bytes_to_str, STD_ERR_ARGUMENT
-    use ooxml_xml, only: xml_doc_t, xml_patch_t, xml_serialize, xml_escape, xml_name, xml_local, xml_child, xml_attr, XML_ELEMENT
+    use ooxml_xml, only: xml_doc_t, xml_patch_t, xml_serialize, xml_escape, xml_name, xml_local, xml_child, &
+        xml_attr, xml_content, xml_parse, xml_ns_number, XML_ELEMENT
     use ooxml_package, only: package_t, package_replace, package_save, package_has, package_add_rel, &
-        package_add_default, REL_IMAGE
+        package_add_default, package_part, REL_IMAGE
     use ooxml_docx, only: docx_t, run_t, docx_load, RUN_TEXT, CHANGE_INSERT, CHANGE_DELETE
     implicit none
     private
@@ -23,6 +24,13 @@ module ooxml_edit
         docx_insert_picture, docx_insert_row, docx_delete_row, docx_next_cell
 
     integer :: last_id = 0      ! the last id given to a tracked change or drawing
+
+    type :: binding_t
+        !! A bound plain-text control: the n-th bound one of its part, its
+        !! data store, the path of its value there and the path's prefixes.
+        integer :: part = 0, nth = 0
+        character(len=:), allocatable :: store, xpath, prefixes
+    end type binding_t
 
     character(*), parameter :: WP_NS = 'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/' // &
         'wordprocessingDrawing"', A_NS = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"', &
@@ -114,7 +122,11 @@ contains
         end if
         allocate (patches(0))
         call push_patch(patches, patch)
-        call apply(d, part, patches, st)
+        if (p%run > 0) then
+            call apply(d, part, patches, st, node=d%runs(p%run)%node)
+        else
+            call apply(d, part, patches, st, node=d%paras(p%para)%node)
+        end if
     end subroutine docx_insert
 
     subroutine docx_delete(d, from, to, st, author)
@@ -202,7 +214,11 @@ contains
             end if
         end if
         if (size(patches) == 0) return
-        call apply(d, part, patches, st)
+        if (a%run > 0) then
+            call apply(d, part, patches, st, node=d%runs(a%run)%node)
+        else
+            call apply(d, part, patches, st, node=p1)
+        end if
     end subroutine docx_delete
 
     subroutine docx_split(d, at, st, author)
@@ -218,6 +234,8 @@ contains
         type(run_t) :: r
         type(edit_place_t) :: p
         type(xml_patch_t), allocatable :: patches(:)
+        integer :: sdt
+        logical :: bound, plain, multi
         integer :: part, pe, ppr, sect, a, chain(16), n, k
         character(len=:), allocatable :: closes, opens, pre
         p = normal(d, at)
@@ -226,6 +244,21 @@ contains
             return
         end if
         part = d%paras(p%para)%part
+        ! a plain-text content control holds one paragraph: Enter makes a
+        ! line break where it may hold several lines, else nothing
+        if (p%run > 0) then
+            call control_of(d, part, d%runs(p%run)%node, sdt, bound, plain, multi)
+        else
+            call control_of(d, part, d%paras(p%para)%node, sdt, bound, plain, multi)
+        end if
+        if (plain) then
+            if (multi) then
+                call docx_insert(d, p, achar(10), st)
+            else
+                st = status_fail(STD_ERR_ARGUMENT, "a plain-text content control holds one paragraph")
+            end if
+            return
+        end if
         pe = d%paras(p%para)%node
         allocate (patches(0))
         x = d%parts(part)%xml
@@ -556,7 +589,11 @@ contains
                 change_open(x, prefix(x, d%paras(k)%node), "del", author, empty=.true.), patches)
         end do
         if (size(patches) == 0) return
-        call apply(d, part, patches, st)
+        if (a%run > 0) then
+            call apply(d, part, patches, st, node=d%runs(a%run)%node)
+        else
+            call apply(d, part, patches, st, node=d%paras(a%para)%node)
+        end if
     end subroutine tracked_delete
 
     subroutine mark_paragraph(d, x, pe, el, patches)
@@ -1126,6 +1163,249 @@ contains
         s = trim(buf)
     end function itoa64
 
+    ! --- content controls bound to data ------------------------------------------
+
+    subroutine control_of(d, part, node, sdt, bound, plain, multi)
+        !! The content control (w:sdt) around element `node`, 0 if none: is
+        !! it bound to data (w:dataBinding), a plain-text control (w:text),
+        !! and may that hold several lines.
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: part, node
+        integer, intent(out) :: sdt
+        logical, intent(out) :: bound, plain, multi
+        integer :: pr, t
+        character(len=:), allocatable :: v
+        bound = .false.
+        plain = .false.
+        multi = .false.
+        associate (x => d%parts(part)%xml)
+            sdt = node
+            do while (sdt > 0)
+                if (x%nodes(sdt)%kind == XML_ELEMENT .and. x%nodes(sdt)%ns == d%w) then
+                    if (xml_local(x, sdt) == "sdt") exit
+                    if (xml_local(x, sdt) == "body") then
+                        sdt = 0
+                        exit
+                    end if
+                end if
+                sdt = x%nodes(sdt)%parent
+            end do
+            if (sdt == 0) return
+            pr = xml_child(x, sdt, d%w, "sdtPr")
+            if (pr == 0) return
+            bound = xml_child(x, pr, d%w, "dataBinding") > 0
+            t = xml_child(x, pr, d%w, "text")
+            plain = t > 0
+            if (plain) then
+                v = xml_attr(x, t, "multiLine")
+                multi = v == "1" .or. v == "true" .or. v == "on"
+            end if
+        end associate
+    end subroutine control_of
+
+    subroutine binding_of(d, part, node, b)
+        !! The data binding of a plain-text control around `node` (b%nth = 0
+        !! for none): its place among the part's bound controls and where its
+        !! value is stored.
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: part, node
+        type(binding_t), intent(out) :: b
+        integer :: sdt, e, db
+        logical :: bound, plain, multi
+        if (node <= 0) return
+        call control_of(d, part, node, sdt, bound, plain, multi)
+        if (.not. (bound .and. plain)) return
+        associate (x => d%parts(part)%xml)
+            b%part = part
+            do e = 1, sdt
+                if (is_bound(d, x, e)) b%nth = b%nth + 1
+            end do
+            db = xml_child(x, xml_child(x, sdt, d%w, "sdtPr"), d%w, "dataBinding")
+            b%store = xml_attr(x, db, "storeItemID")
+            b%xpath = xml_attr(x, db, "xpath")
+            b%prefixes = xml_attr(x, db, "prefixMappings")
+        end associate
+    end subroutine binding_of
+
+    logical function is_bound(d, x, e)
+        type(docx_t), intent(in) :: d
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: e
+        is_bound = .false.
+        if (x%nodes(e)%kind /= XML_ELEMENT .or. x%nodes(e)%ns /= d%w) return
+        if (xml_local(x, e) /= "sdt") return
+        is_bound = xml_child(x, xml_child(x, e, d%w, "sdtPr"), d%w, "dataBinding") > 0
+    end function is_bound
+
+    subroutine store_binding(d, b)
+        !! The text of the b%nth bound control written to the data it is
+        !! bound to, which Word shows when it opens the document.
+        type(docx_t), intent(inout) :: d
+        type(binding_t), intent(in) :: b
+        type(builder_t) :: text
+        type(xml_doc_t) :: data
+        type(status_t) :: st
+        character(len=:), allocatable :: name, content
+        integer :: e, n, sdt, at, paras
+        sdt = 0
+        n = 0
+        associate (x => d%parts(b%part)%xml)
+            do e = 1, x%n
+                if (.not. is_bound(d, x, e)) cycle
+                n = n + 1
+                if (n == b%nth) then
+                    sdt = e
+                    exit
+                end if
+            end do
+            if (sdt == 0) return
+            ! the control's text: its w:t, paragraphs on lines of their own
+            paras = 0
+            do e = sdt + 1, x%n
+                if (x%nodes(e)%open_lo > x%nodes(sdt)%close_hi) exit
+                if (x%nodes(e)%kind /= XML_ELEMENT .or. x%nodes(e)%ns /= d%w) cycle
+                if (xml_local(x, e) == "p") then
+                    paras = paras + 1
+                    if (paras > 1) call text%add(achar(10))
+                else if (xml_local(x, e) == "t") then
+                    call text%add(xml_content(x, e))
+                end if
+            end do
+        end associate
+        name = data_part(d, b%store)
+        if (len(name) == 0) return
+        call package_part(d%pkg, name, content, st)
+        if (.not. st%ok()) return
+        call xml_parse(content, data, st)
+        if (.not. st%ok()) return
+        at = xpath_element(data, b%xpath, b%prefixes)
+        if (at == 0) return
+        if (data%nodes(at)%close_lo == data%nodes(at)%open_lo) then
+            content = content(1:data%nodes(at)%open_lo - 1) // open_tag(data, at) // xml_escape(text%str()) // &
+                "</" // xml_name(data, at) // ">" // content(data%nodes(at)%close_hi + 1:)
+        else
+            content = content(1:data%nodes(at)%open_hi) // xml_escape(text%str()) // &
+                content(data%nodes(at)%close_lo:)
+        end if
+        call package_replace(d%pkg, name, content)
+    end subroutine store_binding
+
+    function data_part(d, store) result(name)
+        !! The part with data store `store`: the core and extended document
+        !! properties by their fixed ids, else the custom XML item whose
+        !! properties name it.
+        type(docx_t), intent(in) :: d
+        character(*), intent(in) :: store
+        character(len=:), allocatable :: name, id, props
+        type(status_t) :: st
+        integer :: k, at
+        name = ""
+        id = upper(store)
+        if (id == "{6C3C8BC8-F283-45AE-878A-BAB7291924A1}") then
+            name = "docProps/core.xml"
+            return
+        else if (id == "{6668398D-A668-4E3E-A5EB-62B293D839F1}") then
+            name = "docProps/app.xml"
+            return
+        end if
+        do k = 1, d%pkg%zip%n
+            associate (entry => d%pkg%zip%entries(k)%name)
+                at = index(entry, "/itemProps")
+                if (at == 0 .or. index(entry, "customXml/") /= 1) cycle
+                call package_part(d%pkg, entry, props, st)
+                if (.not. st%ok()) cycle
+                if (index(upper(props), id) == 0) cycle
+                name = entry(1:at) // "item" // entry(at + 10:)
+                return
+            end associate
+        end do
+    end function data_part
+
+    integer function xpath_element(x, path, prefixes) result(e)
+        !! The element of a positional path such as /ns0:root[1]/ns1:title[1]
+        !! with prefixes declared as in w:prefixMappings; 0 if absent.
+        type(xml_doc_t), intent(in) :: x
+        character(*), intent(in) :: path, prefixes
+        character(len=:), allocatable :: step, local, pfx
+        integer :: lo, hi, nth, colon, bra, c, seen, ns
+        e = 0
+        lo = 1
+        do while (lo <= len(path))
+            if (path(lo:lo) == "/") then
+                lo = lo + 1
+                cycle
+            end if
+            hi = index(path(lo:), "/")
+            if (hi == 0) then
+                hi = len(path)
+            else
+                hi = lo + hi - 2
+            end if
+            step = path(lo:hi)
+            lo = hi + 2
+            nth = 1
+            bra = index(step, "[")
+            if (bra > 0) then
+                read (step(bra + 1:index(step, "]") - 1), *, err=9) nth
+                step = step(1:bra - 1)
+            end if
+            colon = index(step, ":")
+            pfx = step(1:max(0, colon - 1))
+            local = step(colon + 1:)
+            ns = 0
+            if (len(pfx) > 0) ns = xml_ns_number(x, prefix_uri(prefixes, pfx))
+            if (e == 0) then
+                c = x%root
+            else
+                c = x%nodes(e)%first
+            end if
+            seen = 0
+            e = 0
+            do while (c > 0)
+                if (x%nodes(c)%kind == XML_ELEMENT) then
+                    if (xml_local(x, c) == local .and. (len(pfx) == 0 .or. x%nodes(c)%ns == ns)) then
+                        seen = seen + 1
+                        if (seen == nth) then
+                            e = c
+                            exit
+                        end if
+                    end if
+                end if
+                if (c == x%root) exit
+                c = x%nodes(c)%next
+            end do
+            if (e == 0) return
+        end do
+        return
+9       e = 0
+    end function xpath_element
+
+    function prefix_uri(prefixes, pfx) result(uri)
+        !! The URI of `pfx` in "xmlns:p='uri' xmlns:q='uri'".
+        character(*), intent(in) :: prefixes, pfx
+        character(len=:), allocatable :: uri
+        integer :: at, q
+        character :: quote
+        uri = ""
+        at = index(prefixes, "xmlns:" // pfx // "=")
+        if (at == 0) return
+        at = at + len("xmlns:" // pfx // "=")
+        quote = prefixes(at:at)
+        q = index(prefixes(at + 1:), quote)
+        if (q == 0) return
+        uri = prefixes(at + 1:at + q - 1)
+    end function prefix_uri
+
+    pure function upper(s) result(u)
+        character(*), intent(in) :: s
+        character(len=len(s)) :: u
+        integer :: k
+        u = s
+        do k = 1, len(s)
+            if (s(k:k) >= "a" .and. s(k:k) <= "z") u(k:k) = achar(iachar(s(k:k)) - 32)
+        end do
+    end function upper
+
     ! --- places ----------------------------------------------------------------
 
     integer function docx_place_index(d, at) result(k)
@@ -1360,13 +1640,20 @@ contains
         call move_alloc(grown, list)
     end subroutine push_patch
 
-    subroutine apply(d, part, patches, st)
+    subroutine apply(d, part, patches, st, node)
+        !! The patches applied to a part and the document read again; with
+        !! `node`, the element whose text changed, a data binding of its
+        !! content control gets the new text.
         type(docx_t), intent(inout) :: d
         integer, intent(in) :: part
         type(xml_patch_t), intent(in) :: patches(:)
         type(status_t), intent(out) :: st
+        integer, intent(in), optional :: node
+        type(binding_t) :: b
+        if (present(node)) call binding_of(d, part, node, b)
         call package_replace(d%pkg, d%parts(part)%name, xml_serialize(d%parts(part)%xml, patches))
         call docx_reload(d, st)
+        if (st%ok() .and. b%nth > 0) call store_binding(d, b)
     end subroutine apply
 
 end module ooxml_edit
