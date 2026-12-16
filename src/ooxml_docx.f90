@@ -1151,7 +1151,7 @@ contains
         k = d%n_paras
         associate (x => d%parts(part)%xml)
             ppr = xml_child(x, p, d%w, "pPr")
-            direct = read_pprops(x, ppr, d%w)
+            direct = read_pprops(x, ppr, d%w, paragraph=.true.)
             sect = xml_child(x, ppr, d%w, "sectPr")
         end associate
         srp = merge_r(d%default_rp, base_rp)
