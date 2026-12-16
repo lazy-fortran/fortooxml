@@ -11,9 +11,10 @@ module ooxml_docx
     use ooxml_xml, only: xml_doc_t, xml_parse, xml_child, xml_next, xml_attr, xml_local, xml_is, &
         xml_content, xml_ns_number, xml_has_attr, XML_ELEMENT
     use ooxml_package, only: package_t, package_open, package_part, package_rels, package_main, rel_t, &
-        REL_STYLES, REL_NUMBERING, REL_THEME, REL_HEADER, REL_FOOTER, REL_HYPERLINK, REL_IMAGE
-    use ooxml_props, only: rprops_t, pprops_t, merge_r, merge_p, read_rprops, read_pprops, &
-        UNSET, twips, hex_color, on_off
+        REL_STYLES, REL_SETTINGS, REL_NUMBERING, REL_THEME, REL_HEADER, REL_FOOTER, REL_HYPERLINK, REL_IMAGE
+    use ooxml_props, only: rprops_t, pprops_t, tcprops_t, merge_r, merge_p, merge_tc, read_rprops, &
+        read_pprops, read_tcprops, border_t, UNSET, twips, hex_color, on_off, EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, &
+        EDGE_RIGHT, EDGE_INSIDE_H, EDGE_INSIDE_V
     implicit none
     private
 
@@ -48,30 +49,58 @@ module ooxml_docx
         integer :: label_indent = 0     ! twips from the left indent to the text
     end type para_t
 
+    integer, parameter, public :: WIDTH_AUTO = 0, WIDTH_TWIPS = 1, WIDTH_PCT = 2
+
     type, public :: cell_t
+        !! `tc` holds the cell's effective properties after the table style,
+        !! its conditional formats and direct formatting: its four edges with
+        !! the table's outer or inside borders where the cell sets none, its
+        !! margins with the table's defaults, its fill and vertical alignment.
         integer :: width = 0, span = 1, vmerge = VMERGE_NONE, fill = -1, node = 0
+        integer :: col = 1                  ! first grid column
+        type(tcprops_t) :: tc
         integer, allocatable :: blocks(:)
     end type cell_t
 
     type, public :: row_t
         type(cell_t), allocatable :: cells(:)
         integer :: height = 0, node = 0
-        logical :: exact = .false., header = .false.
+        logical :: exact = .false., header = .false., cant_split = .false.
     end type row_t
 
     type, public :: table_t
         integer, allocatable :: grid(:)
         type(row_t), allocatable :: rows(:)
-        logical :: borders = .false.
         integer :: indent = 0, node = 0, part = 1, align = 0
+        ! Preferred width: WIDTH_TWIPS in twips, WIDTH_PCT in fiftieths of a percent.
+        integer :: width_type = WIDTH_AUTO, width = 0
+        logical :: fixed = .false.
+        type(tcprops_t) :: tc               ! table-wide borders and cell margins
     end type table_t
+
+    ! Conditional formats of table styles, in the order Word applies them.
+    integer, parameter :: N_COND = 13
+    character(*), parameter :: COND_NAMES(N_COND) = [character(10) :: "wholeTable", "band1Vert", &
+        "band2Vert", "band1Horz", "band2Horz", "firstCol", "lastCol", "firstRow", "lastRow", &
+        "nwCell", "neCell", "swCell", "seCell"]
+    integer, parameter :: C_WHOLE = 1, C_BAND1V = 2, C_BAND2V = 3, C_BAND1H = 4, C_BAND2H = 5, &
+        C_FIRST_COL = 6, C_LAST_COL = 7, C_FIRST_ROW = 8, C_LAST_ROW = 9, C_NW = 10, C_NE = 11, &
+        C_SW = 12, C_SE = 13
+
+    type :: cond_t
+        logical :: present = .false.
+        type(rprops_t) :: rp
+        type(pprops_t) :: pp
+        type(tcprops_t) :: tc
+    end type cond_t
 
     type, public :: block_t
         integer :: kind = BLOCK_PARA, index = 0
     end type block_t
 
     type, public :: section_t
-        integer :: page_w = 11906, page_h = 16838
+        ! Letter, as Word and LibreOffice assume without w:pgSz.
+        integer :: page_w = 12240, page_h = 15840
         integer :: top = 1440, bottom = 1440, left = 1440, right = 1440
         integer :: header = 708, footer = 708
         integer :: last_block = 0      ! last body block of the section
@@ -90,7 +119,9 @@ module ooxml_docx
         character(len=128) :: name = ""
         type(rprops_t) :: rp
         type(pprops_t) :: pp
-        integer :: borders = UNSET
+        type(tcprops_t) :: tbl              ! table styles: w:tblPr
+        type(cond_t) :: cond(N_COND)        ! table styles: w:tblStylePr
+        integer :: band_rows = UNSET, band_cols = UNSET
         logical :: default = .false.
     end type style_t
 
@@ -133,6 +164,9 @@ module ooxml_docx
         type(num_t), allocatable :: nums(:)
         character(len=64) :: major_font = "", minor_font = ""
         integer :: w = 0, mc = 0, footnote_count = 0
+        ! Word's compatibility mode (15 for Word 2013 and later); before 15
+        ! a table's left edge sits a cell margin left of its indent.
+        integer :: compat = 12
     end type docx_t
 
     public :: docx_open, docx_open_file, docx_para_text, docx_body_paras, docx_font
@@ -174,6 +208,7 @@ contains
             return
         end if
         call load_theme(d)
+        call load_settings(d)
         call load_styles(d)
         call load_numbering(d)
         body = xml_child(d%parts(1)%xml, d%parts(1)%xml%root, d%w, "body")
@@ -266,6 +301,29 @@ contains
         end do
     end subroutine load_theme
 
+    subroutine load_settings(d)
+        !! The compatibility mode of `w:compat/w:compatSetting`.
+        type(docx_t), intent(inout) :: d
+        type(xml_doc_t) :: x
+        character(len=:), allocatable :: name, text
+        type(status_t) :: st
+        integer :: k, v, ios
+        name = rel_target(d, 1, "", REL_SETTINGS)
+        if (len(name) == 0) return
+        call package_part(d%pkg, name, text, st)
+        if (.not. st%ok()) return
+        call xml_parse(text, x, st)
+        if (.not. st%ok()) return
+        do k = 1, x%n
+            if (x%nodes(k)%kind /= XML_ELEMENT) cycle
+            if (xml_local(x, k) /= "compatSetting") cycle
+            if (xml_attr(x, k, "name") /= "compatibilityMode") cycle
+            text = xml_attr(x, k, "val")
+            read (text, *, iostat=ios) v
+            if (ios == 0) d%compat = v
+        end do
+    end subroutine load_settings
+
     subroutine load_styles(d)
         type(docx_t), intent(inout) :: d
         type(xml_doc_t) :: x
@@ -307,7 +365,10 @@ contains
                 all(n)%pp%style = ""
                 all(n)%rp%style = ""
                 tblpr = xml_child(x, c, w, "tblPr")
-                if (tblpr > 0) all(n)%borders = borders_of(x, xml_child(x, tblpr, w, "tblBorders"))
+                all(n)%tbl = read_tcprops(x, tblpr, w, "tblBorders", "tblCellMar")
+                all(n)%band_rows = twips(x, xml_child(x, tblpr, w, "tblStyleRowBandSize"), "val")
+                all(n)%band_cols = twips(x, xml_child(x, tblpr, w, "tblStyleColBandSize"), "val")
+                call read_conds(x, c, w, all(n))
                 call d%style_index%set(trim(all(n)%id), int(n, int64))
             end if
             c = xml_next(x, c)
@@ -317,24 +378,30 @@ contains
         d%styles = all(1:n)
     end subroutine load_styles
 
-    integer function borders_of(x, b) result(v)
-        !! 1 if a `w:tblBorders` element draws any line, 0 if it draws none.
+    subroutine read_conds(x, style, w, st)
+        !! The `w:tblStylePr` conditional formats of a table style.
         type(xml_doc_t), intent(in) :: x
-        integer, intent(in) :: b
-        integer :: c
-        character(len=:), allocatable :: val
-        v = UNSET
-        if (b == 0) return
-        v = 0
-        c = x%nodes(b)%first
+        integer, intent(in) :: style, w
+        type(style_t), intent(inout) :: st
+        integer :: c, k
+        c = x%nodes(style)%first
         do while (c > 0)
-            if (x%nodes(c)%kind == XML_ELEMENT) then
-                val = xml_attr(x, c, "val", "nil")
-                if (val /= "nil" .and. val /= "none") v = 1
+            if (xml_is(x, c, w, "tblStylePr")) then
+                k = findloc(COND_NAMES, xml_attr(x, c, "type"), 1)
+                if (k > 0) then
+                    st%cond(k)%present = .true.
+                    st%cond(k)%rp = read_rprops(x, xml_child(x, c, w, "rPr"), w)
+                    st%cond(k)%pp = read_pprops(x, xml_child(x, c, w, "pPr"), w)
+                    st%cond(k)%pp%style = ""
+                    st%cond(k)%rp%style = ""
+                    st%cond(k)%tc = merge_tc(read_tcprops(x, xml_child(x, c, w, "tblPr"), w, &
+                        "tblBorders", "tblCellMar"), &
+                        read_tcprops(x, xml_child(x, c, w, "tcPr"), w, "tcBorders", "tcMar"))
+                end if
             end if
-            c = x%nodes(c)%next
+            c = xml_next(x, c)
         end do
-    end function borders_of
+    end subroutine read_conds
 
     integer function style_of(d, id, kind) result(k)
         !! Index of style `id`, or of the default style of `kind` when `id` is empty.
@@ -1037,7 +1104,9 @@ contains
         type(table_t) :: t
         type(rprops_t) :: trp
         type(pprops_t) :: tpp
-        integer :: tblpr, e, c, r, nr, nc, s, b, k
+        type(cond_t) :: cond(N_COND)
+        logical :: look(6)
+        integer :: tblpr, e, c, r, nr, nc, s, bands(2)
         character(len=:), allocatable :: v
         associate (x => d%parts(part)%xml)
             tblpr = xml_child(x, tbl, d%w, "tblPr")
@@ -1045,20 +1114,29 @@ contains
             v = ""
             if (e > 0) v = xml_attr(x, e, "val")
             s = style_of(d, v, "table")
-            b = UNSET
+            bands = 1
             if (s > 0) then
                 call style_chain(d, s, trp, tpp, 0)
-                k = s
-                do while (k > 0 .and. b == UNSET)
-                    b = d%styles(k)%borders
-                    if (len_trim(d%styles(k)%based_on) == 0) exit
-                    k = style_of(d, d%styles(k)%based_on, "table")
-                end do
+                call table_style(d, s, t%tc, cond, bands, 0)
             end if
-            e = borders_of(x, xml_child(x, tblpr, d%w, "tblBorders"))
-            if (e /= UNSET) b = e
-            t%borders = b == 1
-            t%indent = max(0, twips(x, xml_child(x, tblpr, d%w, "tblInd"), "w"))
+            t%tc = merge_tc(t%tc, read_tcprops(x, tblpr, d%w, "tblBorders", "tblCellMar"))
+            look = table_look(x, xml_child(x, tblpr, d%w, "tblLook"))
+            t%indent = twips(x, xml_child(x, tblpr, d%w, "tblInd"), "w")
+            if (t%indent == UNSET) t%indent = 0
+            e = xml_child(x, tblpr, d%w, "tblW")
+            if (e > 0) then
+                v = xml_attr(x, e, "type", "dxa")
+                if (v == "dxa") then
+                    t%width_type = WIDTH_TWIPS
+                    t%width = max(0, twips(x, e, "w"))
+                else if (v == "pct") then
+                    t%width_type = WIDTH_PCT
+                    t%width = percent(xml_attr(x, e, "w"))
+                end if
+                if (t%width <= 0) t%width_type = WIDTH_AUTO
+            end if
+            e = xml_child(x, tblpr, d%w, "tblLayout")
+            if (e > 0) t%fixed = xml_attr(x, e, "type") == "fixed"
             e = xml_child(x, tblpr, d%w, "jc")
             if (e > 0) then
                 v = xml_attr(x, e, "val")
@@ -1101,6 +1179,7 @@ contains
             end if
             r = xml_next(d%parts(part)%xml, r)
         end do
+        call resolve_cells(d, part, t, cond, look, bands, trp, tpp)
         if (d%n_tables == size(d%tables)) then
             allocate (grown(2 * d%n_tables))
             grown(1:d%n_tables) = d%tables(1:d%n_tables)
@@ -1111,13 +1190,187 @@ contains
         call add_block(d, BLOCK_TABLE, d%n_tables, list)
     end subroutine parse_table
 
+    recursive subroutine table_style(d, k, tc, cond, bands, depth)
+        !! Table-wide properties and conditional formats of style k after its
+        !! basedOn ancestors.
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: k, depth
+        type(tcprops_t), intent(inout) :: tc
+        type(cond_t), intent(inout) :: cond(N_COND)
+        integer, intent(inout) :: bands(2)
+        integer :: base, j
+        if (k == 0 .or. depth > 16) return
+        base = style_of(d, d%styles(k)%based_on, "table")
+        if (len_trim(d%styles(k)%based_on) > 0 .and. base /= k) &
+            call table_style(d, base, tc, cond, bands, depth + 1)
+        tc = merge_tc(tc, d%styles(k)%tbl)
+        if (d%styles(k)%band_rows /= UNSET) bands(1) = max(1, d%styles(k)%band_rows)
+        if (d%styles(k)%band_cols /= UNSET) bands(2) = max(1, d%styles(k)%band_cols)
+        do j = 1, N_COND
+            if (.not. d%styles(k)%cond(j)%present) cycle
+            cond(j)%present = .true.
+            cond(j)%rp = merge_r(cond(j)%rp, d%styles(k)%cond(j)%rp)
+            cond(j)%pp = merge_p(cond(j)%pp, d%styles(k)%cond(j)%pp)
+            cond(j)%tc = merge_tc(cond(j)%tc, d%styles(k)%cond(j)%tc)
+        end do
+    end subroutine table_style
+
+    function table_look(x, e) result(look)
+        !! `w:tblLook`: first row, last row, first column, last column, no
+        !! horizontal bands, no vertical bands; attributes before the bit mask.
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: e
+        logical :: look(6)
+        character(*), parameter :: NAMES(6) = [character(11) :: "firstRow", "lastRow", &
+            "firstColumn", "lastColumn", "noHBand", "noVBand"]
+        integer, parameter :: BITS(6) = [int(z'0020'), int(z'0040'), int(z'0080'), int(z'0100'), &
+            int(z'0200'), int(z'0400')]
+        integer :: k, mask, ios
+        character(len=:), allocatable :: v
+        look = .false.
+        if (e == 0) return
+        mask = 0
+        if (xml_has_attr(x, e, "val")) then
+            v = xml_attr(x, e, "val")
+            read (v, '(z8)', iostat=ios) mask
+            if (ios /= 0) mask = 0
+        end if
+        do k = 1, 6
+            look(k) = iand(mask, BITS(k)) /= 0
+            if (xml_has_attr(x, e, trim(NAMES(k)))) then
+                v = xml_attr(x, e, trim(NAMES(k)))
+                look(k) = v == "1" .or. v == "true" .or. v == "on"
+            end if
+        end do
+    end function table_look
+
+    integer function percent(s) result(v)
+        !! A percentage width in fiftieths of a percent, from "5000" or "100%".
+        character(*), intent(in) :: s
+        real :: r
+        integer :: ios
+        v = 0
+        if (len(s) == 0) return
+        if (s(len(s):len(s)) == "%") then
+            read (s(:len(s) - 1), *, iostat=ios) r
+            if (ios == 0) v = nint(50.0 * r)
+        else
+            read (s, *, iostat=ios) v
+            if (ios /= 0) v = 0
+        end if
+    end function percent
+
+    recursive subroutine resolve_cells(d, part, t, cond, look, bands, trp, tpp)
+        !! Each cell's effective properties: the table style's conditional
+        !! formats that apply to it in Word's order, then its own tcPr; edges
+        !! it leaves unset come from the table's outer borders or inside lines.
+        !! The cell's blocks are read with the formats' run and paragraph
+        !! properties under their own styles.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: part
+        type(table_t), intent(inout) :: t
+        type(cond_t), intent(in) :: cond(N_COND)
+        logical, intent(in) :: look(6)
+        integer, intent(in) :: bands(2)
+        type(rprops_t), intent(in) :: trp
+        type(pprops_t), intent(in) :: tpp
+        type(rprops_t) :: crp
+        type(pprops_t) :: cpp
+        type(tcprops_t) :: tc, own
+        integer :: r, c, nr, ncol, last, j, rr, cc
+        logical :: on(N_COND), top, bottom, left, right
+        nr = size(t%rows)
+        ncol = size(t%grid)
+        do r = 1, nr
+            do c = 1, size(t%rows(r)%cells)
+                ncol = max(ncol, t%rows(r)%cells(c)%col + t%rows(r)%cells(c)%span - 1)
+            end do
+        end do
+        do r = 1, nr
+            do c = 1, size(t%rows(r)%cells)
+                associate (cell => t%rows(r)%cells(c))
+                    last = cell%col + cell%span - 1
+                    on = .false.
+                    on(C_WHOLE) = .true.
+                    on(C_FIRST_ROW) = look(1) .and. r == 1
+                    on(C_LAST_ROW) = look(2) .and. r == nr
+                    on(C_FIRST_COL) = look(3) .and. cell%col == 1
+                    on(C_LAST_COL) = look(4) .and. last == ncol
+                    if (.not. look(5) .and. .not. on(C_FIRST_ROW) .and. .not. on(C_LAST_ROW)) then
+                        rr = r - 1 - merge(1, 0, look(1))
+                        on(C_BAND1H) = mod(rr / bands(1), 2) == 0
+                        on(C_BAND2H) = .not. on(C_BAND1H)
+                    end if
+                    if (.not. look(6) .and. .not. on(C_FIRST_COL) .and. .not. on(C_LAST_COL)) then
+                        cc = cell%col - 1 - merge(1, 0, look(3))
+                        on(C_BAND1V) = mod(cc / bands(2), 2) == 0
+                        on(C_BAND2V) = .not. on(C_BAND1V)
+                    end if
+                    on(C_NW) = on(C_FIRST_ROW) .and. on(C_FIRST_COL)
+                    on(C_NE) = on(C_FIRST_ROW) .and. on(C_LAST_COL)
+                    on(C_SW) = on(C_LAST_ROW) .and. on(C_FIRST_COL)
+                    on(C_SE) = on(C_LAST_ROW) .and. on(C_LAST_COL)
+                    top = r == 1
+                    bottom = r == nr
+                    left = cell%col == 1
+                    right = last == ncol
+                    ! table-wide borders: outer edges or inside lines
+                    tc = tcprops_t()
+                    tc%margin = t%tc%margin
+                    tc%edge(EDGE_TOP) = t%tc%edge(merge(EDGE_TOP, EDGE_INSIDE_H, top))
+                    tc%edge(EDGE_BOTTOM) = t%tc%edge(merge(EDGE_BOTTOM, EDGE_INSIDE_H, bottom))
+                    tc%edge(EDGE_LEFT) = t%tc%edge(merge(EDGE_LEFT, EDGE_INSIDE_V, left))
+                    tc%edge(EDGE_RIGHT) = t%tc%edge(merge(EDGE_RIGHT, EDGE_INSIDE_V, right))
+                    tc%fill = t%tc%fill
+                    crp = trp
+                    cpp = tpp
+                    do j = 1, N_COND
+                        if (.not. (on(j) .and. cond(j)%present)) cycle
+                        crp = merge_r(crp, cond(j)%rp)
+                        cpp = merge_p(cpp, cond(j)%pp)
+                        own = cond(j)%tc
+                        ! a region's inside lines are the edges between its cells
+                        if (j == C_WHOLE .or. j >= C_FIRST_ROW .or. j == C_BAND1H .or. &
+                            j == C_BAND2H) then
+                            if (.not. left) own%edge(EDGE_LEFT) = pick_edge(own, EDGE_LEFT, EDGE_INSIDE_V)
+                            if (.not. right) own%edge(EDGE_RIGHT) = pick_edge(own, EDGE_RIGHT, EDGE_INSIDE_V)
+                        end if
+                        if (j == C_WHOLE .or. (j >= C_BAND1V .and. j <= C_BAND2V) .or. &
+                            j == C_FIRST_COL .or. j == C_LAST_COL) then
+                            if (.not. top) own%edge(EDGE_TOP) = pick_edge(own, EDGE_TOP, EDGE_INSIDE_H)
+                            if (.not. bottom) own%edge(EDGE_BOTTOM) = pick_edge(own, EDGE_BOTTOM, EDGE_INSIDE_H)
+                        end if
+                        tc = merge_tc(tc, own)
+                    end do
+                    cell%tc = merge_tc(tc, cell%tc)
+                    if (cell%tc%margin(EDGE_TOP) == UNSET) cell%tc%margin(EDGE_TOP) = 0
+                    if (cell%tc%margin(EDGE_BOTTOM) == UNSET) cell%tc%margin(EDGE_BOTTOM) = 0
+                    if (cell%tc%margin(EDGE_LEFT) == UNSET) cell%tc%margin(EDGE_LEFT) = 108
+                    if (cell%tc%margin(EDGE_RIGHT) == UNSET) cell%tc%margin(EDGE_RIGHT) = 108
+                    if (cell%tc%valign == UNSET) cell%tc%valign = 0
+                    cell%fill = -1
+                    if (cell%tc%fill /= UNSET) cell%fill = cell%tc%fill
+                end associate
+                allocate (t%rows(r)%cells(c)%blocks(0))
+                call parse_blocks(d, part, t%rows(r)%cells(c)%node, t%rows(r)%cells(c)%blocks, crp, cpp)
+            end do
+        end do
+    contains
+        type(border_t) function pick_edge(p, side, inside) result(b)
+            type(tcprops_t), intent(in) :: p
+            integer, intent(in) :: side, inside
+            b = p%edge(side)
+            if (b%style == UNSET) b = p%edge(inside)
+        end function pick_edge
+    end subroutine resolve_cells
+
     recursive subroutine parse_row(d, part, tr, row, trp, tpp)
         type(docx_t), intent(inout) :: d
         integer, intent(in) :: part, tr
         type(row_t), intent(out) :: row
         type(rprops_t), intent(in) :: trp
         type(pprops_t), intent(in) :: tpp
-        integer :: trpr, e, c, n, tcpr
+        integer :: trpr, e, c, n, tcpr, col
         character(len=:), allocatable :: v
         associate (x => d%parts(part)%xml)
             row%node = tr
@@ -1128,6 +1381,8 @@ contains
                 row%exact = xml_attr(x, e, "hRule") == "exact"
             end if
             row%header = on_off(x, xml_child(x, trpr, d%w, "tblHeader")) == 1
+            row%cant_split = on_off(x, xml_child(x, trpr, d%w, "cantSplit")) == 1
+            col = 1 + max(0, twips(x, xml_child(x, trpr, d%w, "gridBefore"), "val"))
             n = 0
             c = xml_child(x, tr, d%w, "tc")
             do while (c > 0)
@@ -1143,6 +1398,7 @@ contains
                 n = n + 1
                 associate (x => d%parts(part)%xml, cell => row%cells(n))
                     cell%node = c
+                    cell%col = col
                     tcpr = xml_child(x, c, d%w, "tcPr")
                     e = xml_child(x, tcpr, d%w, "tcW")
                     if (e > 0) then
@@ -1155,11 +1411,9 @@ contains
                         v = xml_attr(x, e, "val", "continue")
                         cell%vmerge = merge(VMERGE_RESTART, VMERGE_CONTINUE, v == "restart")
                     end if
-                    e = xml_child(x, tcpr, d%w, "shd")
-                    if (e > 0) cell%fill = hex_color(xml_attr(x, e, "fill"))
+                    cell%tc = read_tcprops(x, tcpr, d%w, "tcBorders", "tcMar")
+                    col = col + cell%span
                 end associate
-                allocate (row%cells(n)%blocks(0))
-                call parse_blocks(d, part, c, row%cells(n)%blocks, trp, tpp)
             end if
             c = xml_next(d%parts(part)%xml, c)
         end do
