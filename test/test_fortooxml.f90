@@ -476,6 +476,8 @@ contains
             '<w:p><w:r><w:t xml:space="preserve">so </w:t></w:r><m:oMath xmlns:m="http://schemas.' // &
             'openxmlformats.org/officeDocument/2006/math"><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e>' // &
             '<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath></w:p>' // &
+            '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr><w:rPr><w:b/>' // &
+            '<w:sz w:val="30"/></w:rPr></w:pPr><w:r><w:t>y</w:t></w:r></w:p>' // &
             '</w:body></w:document>'))
         call zip_finish(z, bytes)
         call docx_open(bytes, d, st)
@@ -509,6 +511,8 @@ contains
             call check(r%kind == RUN_MATH .and. .not. r%display .and. r%text == "x2", "an inline equation")
             call check(d%math%nodes(d%math%nodes(r%math)%kids(1))%kind == M_SUP, "its superscript")
         end associate
+        call check(d%paras(body(10))%label_rp%bold == 1 .and. d%paras(body(10))%label_rp%size == 30, &
+            "a number in the paragraph mark's formatting")
     end subroutine check_lists
 
     subroutine check_edit()
