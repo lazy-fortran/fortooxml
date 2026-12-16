@@ -24,7 +24,7 @@ module ooxml_docx
     character(*), parameter :: NS_MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 
     integer, parameter, public :: RUN_TEXT = 1, RUN_TAB = 2, RUN_BREAK = 3, RUN_PAGE_BREAK = 4, &
-        RUN_IMAGE = 5, RUN_BOX = 6, RUN_MATH = 7
+        RUN_IMAGE = 5, RUN_BOX = 6, RUN_MATH = 7, RUN_COLUMN_BREAK = 8
     integer, parameter, public :: BLOCK_PARA = 1, BLOCK_TABLE = 2
     integer, parameter, public :: CHANGE_NONE = 0, CHANGE_INSERT = 1, CHANGE_DELETE = 2
     integer, parameter, public :: VMERGE_NONE = 0, VMERGE_RESTART = 1, VMERGE_CONTINUE = 2
@@ -46,6 +46,11 @@ module ooxml_docx
         ! the picture lies behind the text.
         character(len=16) :: h_rel = "column", v_rel = "paragraph", h_align = "", v_align = ""
         character(len=16) :: wrap = "none"
+        ! the side text wraps on ("bothSides", "left", "right", "largest")
+        ! and the space kept free around the picture, left, top, right and
+        ! bottom in EMU
+        character(len=16) :: wrap_side = "bothSides"
+        integer(int64) :: dist(4) = 0
         integer(int64) :: h_off = 0, v_off = 0
         logical :: behind = .false.
         ! The result of a field that layout computes: "page", "numpages",
@@ -104,6 +109,9 @@ module ooxml_docx
         integer :: label_indent = 0     ! twips from the left indent to the text
         character(len=8) :: label_suffix = "tab", label_jc = "left"
         logical :: in_box = .false.     ! in a text box, not the document's main text
+        ! the paragraph mark as a tracked change: CHANGE_DELETE joins the
+        ! paragraph with the next one once the change is accepted
+        integer :: mark_change = CHANGE_NONE
     end type para_t
 
     integer, parameter, public :: WIDTH_AUTO = 0, WIDTH_TWIPS = 1, WIDTH_PCT = 2
@@ -1132,6 +1140,11 @@ contains
         ! the paragraph mark's own run properties size an empty paragraph
         associate (x => d%parts(part)%xml)
             d%paras(k)%mark = merge_r(srp, read_rprops(x, xml_child(x, ppr, d%w, "rPr"), d%w))
+            if (xml_child(x, xml_child(x, ppr, d%w, "rPr"), d%w, "del") > 0) then
+                d%paras(k)%mark_change = CHANGE_DELETE
+            else if (xml_child(x, xml_child(x, ppr, d%w, "rPr"), d%w, "ins") > 0) then
+                d%paras(k)%mark_change = CHANGE_INSERT
+            end if
         end associate
         d%paras(k)%label = ""
         call numbering_of(d, d%paras(k)%pp%num_id, max(0, d%paras(k)%pp%ilvl), num, abs)
@@ -1388,8 +1401,13 @@ contains
                     else if (xml_is(x, c, d%w, "br")) then
                         call flush()
                         v = xml_attr(x, c, "type", "textWrapping")
-                        call add_run(d, merge(RUN_PAGE_BREAK, RUN_BREAK, v == "page"), "", rp, part, &
-                            r, link)
+                        if (v == "page") then
+                            call add_run(d, RUN_PAGE_BREAK, "", rp, part, r, link)
+                        else if (v == "column") then
+                            call add_run(d, RUN_COLUMN_BREAK, "", rp, part, r, link)
+                        else
+                            call add_run(d, RUN_BREAK, "", rp, part, r, link)
+                        end if
                     else if (xml_is(x, c, d%w, "cr")) then
                         call flush()
                         call add_run(d, RUN_BREAK, "", rp, part, r, link)
@@ -1486,7 +1504,14 @@ contains
                 if (x%nodes(k)%kind == XML_ELEMENT) then
                     name = xml_local(x, k)
                     if (name == "shape" .or. name == "rect" .or. name == "roundrect") then
-                        if (first_named(x, k, "txbxContent") > 0) call vml_box(d, part, k, rp, r, link)
+                        if (first_named(x, k, "txbxContent") > 0) then
+                            call vml_box(d, part, k, rp, r, link)
+                        else if (first_named(x, k, "imagedata") > 0) then
+                            call vml_picture(d, part, k, rp, r, link)
+                        else if (name /= "shape" .and. (xml_attr(x, k, "filled", "t") /= "f" .or. &
+                            xml_attr(x, k, "stroked", "t") /= "f")) then
+                            call vml_box(d, part, k, rp, r, link)
+                        end if
                     end if
                 end if
                 k = x%nodes(k)%next
@@ -1718,6 +1743,91 @@ contains
         end associate
     end subroutine one_shape
 
+    subroutine vml_picture(d, part, shape, rp, r, link)
+        !! A VML picture (v:imagedata of a v:shape, also the preview of an
+        !! embedded object): its image part, size, crop and position.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: part, shape, r
+        type(rprops_t), intent(in) :: rp
+        character(*), intent(in) :: link
+        character(len=:), allocatable :: style, target
+        character(*), parameter :: SIDES(4) = [character(10) :: "cropleft", "croptop", "cropright", &
+            "cropbottom"]
+        integer :: img, k
+        associate (x => d%parts(part)%xml)
+            img = first_named(x, shape, "imagedata")
+            target = rel_target(d, part, xml_attr(x, img, "id"))
+            if (len(target) == 0) return
+            style = xml_attr(x, shape, "style")
+            call add_run(d, RUN_IMAGE, "", rp, part, r, link)
+            associate (run => d%runs(d%n_runs))
+                run%image = target
+                run%cx = nint(12700.0 * css_points(style, "width"), int64)
+                run%cy = nint(12700.0 * css_points(style, "height"), int64)
+                call vml_place(x, shape, style, run)
+                ! crops as fractions, "0.25" or in 1/65536 as "16384f"
+                do k = 1, 4
+                    run%crop(k) = nint(100000.0 * fraction_of(xml_attr(x, img, trim(SIDES(k)), "0")))
+                end do
+            end associate
+        end associate
+    contains
+        real function fraction_of(v) result(f)
+            character(*), intent(in) :: v
+            integer :: ios
+            f = 0.0
+            if (len(v) == 0) return
+            if (v(len(v):len(v)) == "f") then
+                read (v(1:len(v) - 1), *, iostat=ios) f
+                f = f / 65536.0
+            else
+                read (v, *, iostat=ios) f
+            end if
+            if (ios /= 0) f = 0.0
+        end function fraction_of
+    end subroutine vml_picture
+
+    subroutine vml_place(x, shape, style, run)
+        !! Position and wrapping of a VML shape from its style and w10:wrap.
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: shape
+        character(*), intent(in) :: style
+        type(run_t), intent(inout) :: run
+        integer :: wr
+        run%floating = index(style, "position:absolute") > 0
+        run%h_off = nint(12700.0 * css_points(style, "margin-left"), int64)
+        run%v_off = nint(12700.0 * css_points(style, "margin-top"), int64)
+        run%h_rel = css_value(style, "mso-position-horizontal-relative", "column")
+        run%v_rel = css_value(style, "mso-position-vertical-relative", "paragraph")
+        run%h_align = css_value(style, "mso-position-horizontal", "")
+        run%v_align = css_value(style, "mso-position-vertical", "")
+        if (trim(run%h_align) == "absolute") run%h_align = ""
+        if (trim(run%v_align) == "absolute") run%v_align = ""
+        if (trim(run%h_rel) == "text") run%h_rel = "column"
+        if (trim(run%v_rel) == "text") run%v_rel = "paragraph"
+        run%behind = index(style, "z-index:-") > 0
+        run%wrap = "none"
+        wr = first_named(x, shape, "wrap")
+        if (wr > 0) then
+            select case (xml_attr(x, wr, "type"))
+            case ("square", "tight", "through")
+                run%wrap = xml_attr(x, wr, "type")
+            case ("topAndBottom")
+                run%wrap = "topAndBottom"
+            end select
+            select case (xml_attr(x, wr, "side"))
+            case ("left", "right", "largest")
+                run%wrap_side = xml_attr(x, wr, "side")
+            end select
+        else if (run%floating) then
+            ! a floating shape without w10:wrap lies in front of the text
+            run%wrap = "none"
+        end if
+        run%dist = nint(12700.0 * [css_points(style, "mso-wrap-distance-left"), &
+            css_points(style, "mso-wrap-distance-top"), css_points(style, "mso-wrap-distance-right"), &
+            css_points(style, "mso-wrap-distance-bottom")], int64)
+    end subroutine vml_place
+
     subroutine vml_box(d, part, shape, rp, r, link)
         !! A VML shape (v:shape, v:rect, v:roundrect) with a text box: the
         !! absolute position and size of its style, fill and outline colours.
@@ -1733,16 +1843,7 @@ contains
             associate (run => d%runs(d%n_runs))
                 run%cx = nint(12700.0 * css_points(style, "width"), int64)
                 run%cy = nint(12700.0 * css_points(style, "height"), int64)
-                run%floating = index(style, "position:absolute") > 0
-                run%h_off = nint(12700.0 * css_points(style, "margin-left"), int64)
-                run%v_off = nint(12700.0 * css_points(style, "margin-top"), int64)
-                run%h_rel = css_value(style, "mso-position-horizontal-relative", "column")
-                run%v_rel = css_value(style, "mso-position-vertical-relative", "paragraph")
-                run%h_align = css_value(style, "mso-position-horizontal", "")
-                run%v_align = css_value(style, "mso-position-vertical", "")
-                if (trim(run%h_align) == "absolute") run%h_align = ""
-                if (trim(run%v_align) == "absolute") run%v_align = ""
-                run%wrap = "none"
+                call vml_place(x, shape, style, run)
                 run%fill = -1
                 if (xml_attr(x, shape, "filled", "t") /= "f" .and. xml_attr(x, shape, "filled", "t") /= "false") &
                     run%fill = vml_color(xml_attr(x, shape, "fillcolor", "#ffffff"))
@@ -1750,6 +1851,8 @@ contains
                 if (xml_attr(x, shape, "stroked", "t") /= "f" .and. xml_attr(x, shape, "stroked", "t") /= "false") then
                     run%line = vml_color(xml_attr(x, shape, "strokecolor", "#000000"))
                     run%line_w = 9525
+                    if (xml_has_attr(x, shape, "strokeweight")) run%line_w = max(1_int64, &
+                        nint(12700.0 * css_points("w:" // xml_attr(x, shape, "strokeweight"), "w"), int64))
                 end if
                 txbx = first_named(x, shape, "txbxContent")
                 if (txbx > 0) then
@@ -1913,6 +2016,8 @@ contains
         integer :: k, c
         character(len=:), allocatable :: name, digits
         run%behind = xml_attr(x, anchor, "behindDoc") == "1" .or. xml_attr(x, anchor, "behindDoc") == "true"
+        run%dist = [to_big(xml_attr(x, anchor, "distL", "0")), to_big(xml_attr(x, anchor, "distT", "0")), &
+            to_big(xml_attr(x, anchor, "distR", "0")), to_big(xml_attr(x, anchor, "distB", "0"))]
         k = x%nodes(anchor)%first
         do while (k > 0)
             if (x%nodes(k)%kind == XML_ELEMENT) then
@@ -1936,6 +2041,7 @@ contains
                         c = x%nodes(c)%next
                     end do
                 case ("wrapNone", "wrapSquare", "wrapTight", "wrapThrough", "wrapTopAndBottom")
+                    run%wrap_side = xml_attr(x, k, "wrapText", "bothSides")
                     select case (name)
                     case ("wrapNone")
                         run%wrap = "none"
@@ -2542,7 +2648,7 @@ contains
                 call b%add(d%runs(j)%text)
             case (RUN_TAB)
                 call b%add(achar(9))
-            case (RUN_BREAK, RUN_PAGE_BREAK)
+            case (RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK)
                 call b%add(achar(10))
             end select
         end do

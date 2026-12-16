@@ -26,6 +26,7 @@ program test_fortooxml
     call check_track()
     call check_tables_pictures()
     call check_binding()
+    call check_vml_and_breaks()
     call check_helpy()
     write (*, '(a, i0, a, i0, a)') "fortooxml: ", checked, " checks, ", failures, " failures"
     if (failures > 0) error stop 1
@@ -808,6 +809,70 @@ contains
         call package_part(d%pkg, "docProps/core.xml", core_xml, st)
         call check(index(core_xml, "<dc:title>Old title</dc:title>") > 0, "text outside the control leaves the data")
     end subroutine check_binding
+
+    subroutine check_vml_and_breaks()
+        !! A paragraph mark deleted as a tracked change, a column break, and a
+        !! VML picture floating at 20 pt from the page's left edge with square
+        !! wrapping on its largest side and 9 pt kept free to its left.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSW = 'xmlns:w="http://schemas.openxmlformats.org/' // &
+            'wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml" ' // &
+            'xmlns:w10="urn:schemas-microsoft-com:office:word" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/' // &
+            'relationships/'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(docx_t) :: d
+        type(status_t) :: st
+        integer :: j, pic, colbr
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' // &
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.' // &
+            'relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' // &
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.' // &
+            'openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '<Relationship Id="rId1" Type="' // RELS // 'officeDocument" Target="word/document.xml"/>' // &
+            '</Relationships>'))
+        call zip_add(z, "word/_rels/document.xml.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '<Relationship Id="rId1" Type="' // RELS // 'image" Target="media/a.png"/>' // &
+            '</Relationships>'))
+        call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // NSW // &
+            '><w:body><w:p><w:pPr><w:rPr><w:del w:id="1" w:author="a"/></w:rPr></w:pPr><w:r><w:t>a' // &
+            '</w:t></w:r></w:p><w:p><w:r><w:t>b</w:t><w:br w:type="column"/><w:t>c</w:t></w:r>' // &
+            '<w:r><w:pict><v:shape style="position:absolute;margin-left:20pt;margin-top:0;' // &
+            'width:100pt;height:50pt;mso-position-horizontal-relative:page;' // &
+            'mso-wrap-distance-left:9pt"><v:imagedata r:id="rId1" cropleft="16384f"/><w10:wrap ' // &
+            'type="square" side="largest"/></v:shape></w:pict></w:r></w:p></w:body></w:document>'))
+        call zip_finish(z, bytes)
+        call docx_open(bytes, d, st)
+        call check(st%ok(), "a document with VML opens")
+        if (.not. st%ok()) return
+        call check(d%paras(1)%mark_change == CHANGE_DELETE .and. d%paras(2)%mark_change == CHANGE_NONE, &
+            "a deleted paragraph mark")
+        pic = 0
+        colbr = 0
+        do j = 1, d%n_runs
+            if (d%runs(j)%kind == RUN_IMAGE) pic = j
+            if (d%runs(j)%kind == RUN_COLUMN_BREAK) colbr = j
+        end do
+        call check(colbr > 0, "a column break")
+        call check(pic > 0, "a VML picture")
+        if (pic == 0) return
+        associate (r => d%runs(pic))
+            call check(r%image == "word/media/a.png" .and. r%cx == 100_int64 * 12700 .and. &
+                r%cy == 50_int64 * 12700, "a VML picture's part and size")
+            call check(r%floating .and. trim(r%h_rel) == "page" .and. r%h_off == 20_int64 * 12700, &
+                "a VML picture's position")
+            call check(trim(r%wrap) == "square" .and. trim(r%wrap_side) == "largest" .and. &
+                r%dist(1) == 9_int64 * 12700, "a VML picture's wrapping")
+            call check(r%crop(1) == 25000, "a VML picture's crop")
+        end associate
+    end subroutine check_vml_and_breaks
 
     function item(num, level) result(x)
         integer, intent(in) :: num, level
