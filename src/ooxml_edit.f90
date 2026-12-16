@@ -356,9 +356,11 @@ contains
     end subroutine clear
 
     subroutine docx_format(d, from, to, name, value, st)
-        !! Run property `name` (b, i, u, strike, ...) set on the text between
-        !! two places: `<w:name/>` for value "", else with w:val = value. Runs
-        !! split at the places; a run selected whole keeps its element.
+        !! Run property `name` (b, i, u, strike, sz, color, highlight, ...) set
+        !! on the text between two places: `<w:name/>` for value "", else with
+        !! w:val = value; for rFonts the family `value` for Latin and complex
+        !! script text. Runs split at the places; a run selected whole keeps
+        !! its element.
         type(docx_t), intent(inout) :: d
         type(edit_place_t), intent(in) :: from, to
         character(*), intent(in) :: name, value
@@ -773,7 +775,16 @@ contains
         logical :: placed
         rank_new = rank(name)
         el = "<" // qualified(pre, name)
-        if (len(value) > 0) el = el // " " // qualified(pre, "val") // '="' // xml_escape(value, .true.) // '"'
+        if (name == "rFonts") then
+            ! a family for Latin text, also where it is set apart as complex script
+            el = el // " " // qualified(pre, "ascii") // '="' // xml_escape(value, .true.) // '" ' // &
+                qualified(pre, "hAnsi") // '="' // xml_escape(value, .true.) // '" ' // qualified(pre, "cs") // &
+                '="' // xml_escape(value, .true.) // '"'
+        else if (name == "highlight" .and. value == "none") then
+            el = el // " " // qualified(pre, "val") // '="none"'
+        else if (len(value) > 0) then
+            el = el // " " // qualified(pre, "val") // '="' // xml_escape(value, .true.) // '"'
+        end if
         el = el // "/>"
         tag = qualified(pre, "rPr")
         if (rpr > 0) tag = xml_name(x, rpr)
