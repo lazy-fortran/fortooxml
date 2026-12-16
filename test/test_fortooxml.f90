@@ -20,6 +20,7 @@ program test_fortooxml
     call check_package()
     call check_document()
     call check_table_style()
+    call check_lists()
     call check_helpy()
     write (*, '(a, i0, a, i0, a)') "fortooxml: ", checked, " checks, ", failures, " failures"
     if (failures > 0) error stop 1
@@ -406,6 +407,69 @@ contains
             end if
         end do
     end function body_para_from_end
+
+    subroutine check_lists()
+        !! Numbers 1 and 2 by list instance 1, 3 by instance 2 of the same
+        !! abstract list, 1 again by instance 3 with a start override; a legal
+        !! second level shows 2.1 although it is lettered; a space suffix.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSW = 'xmlns:w="http://schemas.openxmlformats.org/' // &
+            'wordprocessingml/2006/main"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/' // &
+            'relationships/'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(docx_t) :: d
+        type(status_t) :: st
+        integer, allocatable :: body(:)
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' // &
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.' // &
+            'relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' // &
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.' // &
+            'openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '<Relationship Id="rId1" Type="' // RELS // 'officeDocument" Target="word/document.xml"/>' // &
+            '</Relationships>'))
+        call zip_add(z, "word/_rels/document.xml.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '<Relationship Id="rId1" Type="' // RELS // 'numbering" Target="numbering.xml"/>' // &
+            '</Relationships>'))
+        call zip_add(z, "word/numbering.xml", str_to_bytes('<?xml version="1.0"?><w:numbering ' // &
+            NSW // '><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/>' // &
+            '<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:suff w:val="space"/></w:lvl>' // &
+            '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:isLgl/>' // &
+            '<w:lvlText w:val="%1.%2"/></w:lvl></w:abstractNum>' // &
+            '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>' // &
+            '<w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>' // &
+            '<w:num w:numId="3"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0">' // &
+            '<w:startOverride w:val="1"/></w:lvlOverride></w:num></w:numbering>'))
+        call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // &
+            NSW // '><w:body>' // item(1, 0) // item(1, 0) // item(2, 0) // item(2, 1) // item(3, 0) // &
+            '</w:body></w:document>'))
+        call zip_finish(z, bytes)
+        call docx_open(bytes, d, st)
+        call check(st%ok(), "list document opens")
+        if (.not. st%ok()) return
+        body = docx_body_paras(d)
+        call check(d%paras(body(1))%label == "1." .and. d%paras(body(2))%label == "2." .and. &
+            d%paras(body(3))%label == "3.", "list instances of one abstract list count on")
+        call check(d%paras(body(4))%label == "3.1", "a legal level shows decimals")
+        call check(d%paras(body(5))%label == "1.", "a start override restarts the count")
+        call check(trim(d%paras(body(1))%label_suffix) == "space", "the label's suffix")
+    end subroutine check_lists
+
+    function item(num, level) result(x)
+        integer, intent(in) :: num, level
+        character(len=:), allocatable :: x
+        character(len=8) :: a, b
+        write (a, '(i0)') num
+        write (b, '(i0)') level
+        x = '<w:p><w:pPr><w:numPr><w:ilvl w:val="' // trim(b) // '"/><w:numId w:val="' // &
+            trim(a) // '"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>'
+    end function item
 
     subroutine check_helpy()
         !! helpy's paragraph texts and styles of the body, from its JSON output.

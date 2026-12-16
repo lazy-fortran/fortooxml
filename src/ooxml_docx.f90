@@ -81,6 +81,7 @@ module ooxml_docx
         character(len=:), allocatable :: label  ! list number or bullet
         type(rprops_t) :: label_rp
         integer :: label_indent = 0     ! twips from the left indent to the text
+        character(len=8) :: label_suffix = "tab", label_jc = "left"
         logical :: in_box = .false.     ! in a text box, not the document's main text
     end type para_t
 
@@ -176,6 +177,12 @@ module ooxml_docx
         character(len=16) :: fmt = "decimal"
         character(len=:), allocatable :: text
         integer :: start = 1
+        ! after the label: "tab", "space" or "nothing"; its alignment at the
+        ! number position; the level it restarts after (UNSET: any higher,
+        ! 0: never); legal numbering shows all levels as decimals
+        character(len=8) :: suffix = "tab", jc = "left"
+        integer :: restart = UNSET
+        logical :: legal = .false.
         type(pprops_t) :: pp
         type(rprops_t) :: rp
     end type level_t
@@ -183,13 +190,15 @@ module ooxml_docx
     type :: abstract_t
         integer :: id = -1
         type(level_t) :: lvl(0:8)
+        ! Word counts the list instances of one abstract list together
+        integer :: counter(0:8) = 0
+        logical :: started(0:8) = .false.
     end type abstract_t
 
     type :: num_t
         integer :: id = -1, abstract = -1
         integer :: start_override(0:8) = UNSET
-        integer :: counter(0:8) = 0
-        logical :: started(0:8) = .false.
+        logical :: overridden(0:8) = .false.   ! its start override was applied
     end type num_t
 
     type, public :: docx_t
@@ -639,6 +648,14 @@ contains
                                 if (e /= UNSET) lv%start = e
                                 lv%pp = read_pprops(x, xml_child(x, l, w, "pPr"), w)
                                 lv%rp = read_rprops(x, xml_child(x, l, w, "rPr"), w)
+                                e = xml_child(x, l, w, "suff")
+                                if (e > 0) lv%suffix = xml_attr(x, e, "val", "tab")
+                                e = xml_child(x, l, w, "lvlJc")
+                                if (e > 0) lv%jc = xml_attr(x, e, "val", "left")
+                                if (trim(lv%jc) == "start") lv%jc = "left"
+                                if (trim(lv%jc) == "end") lv%jc = "right"
+                                lv%restart = twips(x, xml_child(x, l, w, "lvlRestart"), "val")
+                                lv%legal = on_off(x, xml_child(x, l, w, "isLgl")) == 1
                             end associate
                         end if
                     end if
@@ -688,16 +705,24 @@ contains
         type(builder_t) :: b
         integer :: k, j, lv
         associate (n => d%nums(num), a => d%abstracts(abs))
+            ! a start override restarts the shared counter once, at this instance
+            if (n%start_override(ilvl) /= UNSET .and. .not. n%overridden(ilvl)) then
+                a%counter(ilvl) = n%start_override(ilvl) - 1
+                a%started(ilvl) = .true.
+                n%overridden(ilvl) = .true.
+            end if
             do k = 0, 8
-                if (.not. n%started(k)) then
-                    n%counter(k) = a%lvl(k)%start - 1
-                    if (n%start_override(k) /= UNSET) n%counter(k) = n%start_override(k) - 1
-                end if
+                if (.not. a%started(k)) a%counter(k) = a%lvl(k)%start - 1
             end do
-            n%counter(ilvl) = n%counter(ilvl) + 1
-            n%started(ilvl) = .true.
+            a%counter(ilvl) = a%counter(ilvl) + 1
+            a%started(ilvl) = .true.
             do k = ilvl + 1, 8
-                n%started(k) = .false.
+                ! lower levels restart after this one, unless they say otherwise
+                if (a%lvl(k)%restart == UNSET) then
+                    a%started(k) = .false.
+                else if (a%lvl(k)%restart > 0 .and. ilvl <= a%lvl(k)%restart - 1) then
+                    a%started(k) = .false.
+                end if
             end do
             if (a%lvl(ilvl)%fmt == "bullet") then
                 label = bullet(a%lvl(ilvl)%text)
@@ -714,7 +739,11 @@ contains
                     j = index('123456789', pattern(k + 1:k + 1))
                     if (j > 0) then
                         lv = j - 1
-                        call b%add(format_number(n%counter(lv), a%lvl(lv)%fmt))
+                        if (a%lvl(ilvl)%legal) then
+                            call b%add(format_number(a%counter(lv), "decimal"))
+                        else
+                            call b%add(format_number(a%counter(lv), a%lvl(lv)%fmt))
+                        end if
                         k = k + 2
                         cycle
                     end if
@@ -739,14 +768,32 @@ contains
         k = 1
         call utf8_next(text, k, cp)
         select case (cp)
-        case (61623, 61548)
+        case (61623)                    ! Symbol bullet
             s = utf8_encode(8226)
-        case (61607, 61550)
+        case (61548)                    ! Wingdings filled circle
+            s = utf8_encode(9679)
+        case (61550)                    ! Wingdings filled square
+            s = utf8_encode(9632)
+        case (61553)                    ! Wingdings shadowed box
+            s = utf8_encode(10065)
+        case (61557)                    ! Wingdings diamond
+            s = utf8_encode(9670)
+        case (61558)                    ! Wingdings four diamonds
+            s = utf8_encode(10070)
+        case (61607)                    ! Wingdings small square
             s = utf8_encode(9642)
-        case (61656)
+        case (61601)                    ! Wingdings circle
+            s = utf8_encode(9675)
+        case (61656)                    ! Wingdings arrowhead
             s = utf8_encode(10146)
-        case (61692)
+        case (61659)                    ! Wingdings arrow
+            s = utf8_encode(10132)
+        case (61691)                    ! Wingdings ballot x
+            s = utf8_encode(10007)
+        case (61692)                    ! Wingdings check
             s = utf8_encode(10003)
+        case (61485)                    ! Symbol minus
+            s = utf8_encode(8211)
         case default
             if (cp >= 61472 .and. cp <= 61695) s = utf8_encode(8226)
         end select
@@ -1016,6 +1063,8 @@ contains
                 d%paras(k)%pp = merge_p(merge_p(styled, lv%pp), direct)
                 d%paras(k)%pp%style = direct%style
                 d%paras(k)%label = list_label(d, num, abs, max(0, d%paras(k)%pp%ilvl))
+                d%paras(k)%label_suffix = lv%suffix
+                d%paras(k)%label_jc = lv%jc
                 d%paras(k)%label_rp = merge_r(srp, lv%rp)
                 if (index(lv%rp%font, "Symbol") > 0 .or. index(lv%rp%font, "Wingdings") > 0) &
                     d%paras(k)%label_rp%font = srp%font
