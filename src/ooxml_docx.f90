@@ -239,6 +239,7 @@ module ooxml_docx
         character(len=:), allocatable :: field_code
         character(len=12) :: field_kind = ""
         logical :: field_result = .false.
+        integer :: field_checkbox = -1      ! a form checkbox field: 0 clear, 1 checked
     end type docx_t
 
     public :: docx_open, docx_open_file, docx_para_text, docx_body_paras, docx_font, &
@@ -1200,6 +1201,7 @@ contains
                                 d%field_code = ""
                                 d%field_kind = ""
                                 d%field_result = .false.
+                                d%field_checkbox = checkbox_state(x, c, d%w)
                             end if
                             field_depth = field_depth + 1
                             field_hidden = field_hidden + 1
@@ -1214,6 +1216,11 @@ contains
                                 if (len_trim(d%field_kind) > 0 .and. .not. d%field_result) &
                                     call add_run(d, RUN_TEXT, "1", rp, part, r, link)
                                 d%field_kind = ""
+                                ! a form checkbox shows its box
+                                if (d%field_checkbox >= 0) call add_run(d, RUN_TEXT, &
+                                    merge(utf8_encode(9746), utf8_encode(9744), d%field_checkbox == 1), &
+                                    rp, part, r, link)
+                                d%field_checkbox = -1
                             end if
                             if (field_depth > 0) field_depth = field_depth - 1
                             field_hidden = min(field_hidden, field_depth)
@@ -1915,6 +1922,23 @@ contains
             c = d%parts(j)%xml%nodes(c)%next
         end do
     end subroutine load_notes
+
+    integer function checkbox_state(x, fld, w) result(state)
+        !! -1 unless fldChar `fld` begins a form checkbox; else 1 when checked.
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: fld, w
+        integer :: ff, cb, e
+        state = -1
+        ff = xml_child(x, fld, w, "ffData")
+        if (ff == 0) return
+        cb = xml_child(x, ff, w, "checkBox")
+        if (cb == 0) return
+        state = 0
+        e = xml_child(x, cb, w, "default")
+        if (e > 0) state = merge(1, 0, on_off(x, e) == 1)
+        e = xml_child(x, cb, w, "checked")
+        if (e > 0) state = merge(1, 0, on_off(x, e) == 1)
+    end function checkbox_state
 
     function computed_field(code) result(kind)
         !! The kind of a field whose value layout computes, from its code.

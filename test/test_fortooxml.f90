@@ -448,6 +448,10 @@ contains
             '<w:startOverride w:val="1"/></w:lvlOverride></w:num></w:numbering>'))
         call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // &
             NSW // '><w:body>' // item(1, 0) // item(1, 0) // item(2, 0) // item(2, 1) // item(3, 0) // &
+            '<w:p><w:r><w:rPr><w:shd w:fill="FFFF00"/><w:spacing w:val="40"/></w:rPr><w:t>abc</w:t>' // &
+            '</w:r><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox><w:default w:val="1"/>' // &
+            '</w:checkBox></w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMCHECKBOX </w:instrText>' // &
+            '</w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>' // &
             '</w:body></w:document>'))
         call zip_finish(z, bytes)
         call docx_open(bytes, d, st)
@@ -459,6 +463,10 @@ contains
         call check(d%paras(body(4))%label == "3.1", "a legal level shows decimals")
         call check(d%paras(body(5))%label == "1.", "a start override restarts the count")
         call check(trim(d%paras(body(1))%label_suffix) == "space", "the label's suffix")
+        associate (r => d%runs(d%paras(body(6))%first_run))
+            call check(r%rp%shade == int(z'FFFF00') .and. r%rp%spacing == 40, "run shading and spacing")
+        end associate
+        call check(docx_para_text(d, body(6)) == "abc" // utf8_encode(9746), "a checked form checkbox")
     end subroutine check_lists
 
     function item(num, level) result(x)
