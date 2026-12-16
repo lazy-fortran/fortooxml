@@ -4,6 +4,7 @@ module fortooxml
     use ooxml_package
     use ooxml_props
     use ooxml_docx
+    use ooxml_math
     implicit none
     public
 end module fortooxml

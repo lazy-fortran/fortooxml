@@ -12,6 +12,7 @@ module ooxml_docx
         xml_content, xml_ns_number, xml_has_attr, XML_ELEMENT
     use ooxml_package, only: package_t, package_open, package_part, package_rels, package_main, rel_t, &
         REL_STYLES, REL_SETTINGS, REL_FONT_TABLE, REL_FOOTNOTES, REL_ENDNOTES, REL_NUMBERING, REL_THEME, REL_HEADER, REL_FOOTER, REL_HYPERLINK, REL_IMAGE
+    use ooxml_math, only: math_t, math_read, M_TEXT
     use ooxml_props, only: rprops_t, pprops_t, tcprops_t, merge_r, merge_p, merge_tc, read_rprops, &
         read_pprops, read_tcprops, border_t, read_border_of, UNSET, twips, hex_color, on_off, EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, &
         EDGE_RIGHT, EDGE_INSIDE_H, EDGE_INSIDE_V
@@ -23,7 +24,7 @@ module ooxml_docx
     character(*), parameter :: NS_MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 
     integer, parameter, public :: RUN_TEXT = 1, RUN_TAB = 2, RUN_BREAK = 3, RUN_PAGE_BREAK = 4, &
-        RUN_IMAGE = 5, RUN_BOX = 6
+        RUN_IMAGE = 5, RUN_BOX = 6, RUN_MATH = 7
     integer, parameter, public :: BLOCK_PARA = 1, BLOCK_TABLE = 2
     integer, parameter, public :: VMERGE_NONE = 0, VMERGE_RESTART = 1, VMERGE_CONTINUE = 2
 
@@ -60,6 +61,10 @@ module ooxml_docx
         integer :: note = 0                 ! a footnote or endnote reference: its note
         ! a shape of a group: its offset in EMU from the group's place
         integer(int64) :: dx = 0, dy = 0
+        ! RUN_MATH: the root node of its equation in docx_t%math, and whether
+        ! it is a display equation of m:oMathPara (a line of its own)
+        integer :: math = 0
+        logical :: display = .false.
         ! pictures: the cropped share of each edge (left, top, right, bottom)
         ! in thousandths of a percent, from a:srcRect
         integer :: crop(4) = 0
@@ -242,6 +247,7 @@ module ooxml_docx
         integer :: compat = 12
         integer :: default_tab = 720        ! twips between default tab stops
         logical :: even_odd = .false.       ! w:evenAndOddHeaders
+        type(math_t) :: math                ! equations of all RUN_MATH runs
         ! the outermost field being read: its code, the kind of its result,
         ! and whether a result run was seen
         character(len=:), allocatable :: field_code
@@ -1178,7 +1184,11 @@ contains
         do while (c > 0)
             if (d%parts(part)%xml%nodes(c)%kind == XML_ELEMENT) then
                 associate (x => d%parts(part)%xml)
-                    if (xml_is(x, c, d%w, "r")) then
+                    if (xml_local(x, c) == "oMathPara") then
+                        call math_runs(d, part, c, base, link, .true.)
+                    else if (xml_local(x, c) == "oMath") then
+                        call math_runs(d, part, c, base, link, .false.)
+                    else if (xml_is(x, c, d%w, "r")) then
                         call parse_run(d, part, c, base, link, field_depth, field_hidden)
                     else if (xml_is(x, c, d%w, "hyperlink")) then
                         here = rel_target(d, part, xml_attr(x, c, "id"))
@@ -1208,6 +1218,51 @@ contains
             c = d%parts(part)%xml%nodes(c)%next
         end do
     end subroutine parse_inline
+
+    subroutine math_runs(d, part, e, base, link, display)
+        !! An equation as a math run, or each equation of an m:oMathPara as a
+        !! display run; the run's text is the equation's plain text.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: part, e
+        type(rprops_t), intent(in) :: base
+        character(*), intent(in) :: link
+        logical, intent(in) :: display
+        integer :: c, root
+        associate (x => d%parts(part)%xml)
+            if (.not. display) then
+                root = math_read(d%math, x, e)
+                call add_run(d, RUN_MATH, plain(root), base, part, e, link)
+                d%runs(d%n_runs)%math = root
+                return
+            end if
+            c = x%nodes(e)%first
+            do while (c > 0)
+                if (x%nodes(c)%kind == XML_ELEMENT) then
+                    if (xml_local(x, c) == "oMath") then
+                        root = math_read(d%math, x, c)
+                        call add_run(d, RUN_MATH, plain(root), base, part, c, link)
+                        d%runs(d%n_runs)%math = root
+                        d%runs(d%n_runs)%display = .true.
+                    end if
+                end if
+                c = x%nodes(c)%next
+            end do
+        end associate
+    contains
+        recursive function plain(k) result(t)
+            integer, intent(in) :: k
+            character(len=:), allocatable :: t
+            integer :: j
+            t = ""
+            if (d%math%nodes(k)%kind == M_TEXT) then
+                t = d%math%nodes(k)%text
+                return
+            end if
+            do j = 1, size(d%math%nodes(k)%kids)
+                t = t // plain(d%math%nodes(k)%kids(j))
+            end do
+        end function plain
+    end subroutine math_runs
 
     recursive subroutine parse_run(d, part, r, base, link, field_depth, field_hidden)
         type(docx_t), intent(inout) :: d
