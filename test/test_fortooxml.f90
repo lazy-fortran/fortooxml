@@ -590,7 +590,8 @@ contains
 
     subroutine check_format()
         !! Bold on part of a run splits it, italic on a whole run keeps it with
-        !! its properties in schema order, a paragraph style set and removed.
+        !! its properties in schema order, a paragraph style set and removed,
+        !! alignment and indents set in schema order, a page break typed.
         type(docx_t) :: d
         type(status_t) :: st
         integer, allocatable :: body(:)
@@ -618,6 +619,17 @@ contains
         call check(st%ok() .and. d%paras(k)%level == 0, "a paragraph style set")
         call docx_para_style(d, k, "", st)
         call check(st%ok() .and. d%paras(k)%level == -1, "the paragraph style removed")
+        call docx_para_prop(d, k, "ind", "left=720 hanging=360", st)
+        call docx_para_prop(d, k, "jc", "val=center", st)
+        call check(st%ok() .and. d%paras(k)%pp%align == ALIGN_CENTER .and. d%paras(k)%pp%ind_left == 720 .and. &
+            d%paras(k)%pp%ind_first == -360, "alignment and indents set")
+        call check(index(d%parts(1)%xml%text, '<w:ind w:left="720" w:hanging="360"/><w:jc w:val="center"/>') > 0, &
+            "paragraph properties in schema order")
+        call docx_para_prop(d, k, "jc", "", st)
+        call check(st%ok() .and. d%paras(k)%pp%align /= ALIGN_CENTER, "alignment removed")
+        call docx_insert(d, edit_place_t(k, first, 0), "a" // achar(12) // "b", st)
+        call check(st%ok() .and. any(d%runs(d%paras(k)%first_run:d%paras(k)%first_run + d%paras(k)%n_runs - 1)%kind &
+            == RUN_PAGE_BREAK), "a page break typed")
         call docx_save(d, dir // "/formatted.docx", st)
         if (run("command -v soffice > /dev/null")) &
             call check(run("cd " // dir // " && soffice --headless --convert-to txt formatted.docx > /dev/null " // &
