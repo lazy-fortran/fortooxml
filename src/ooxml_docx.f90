@@ -141,6 +141,14 @@ module ooxml_docx
         integer :: width_type = WIDTH_AUTO, width = 0
         logical :: fixed = .false.
         type(tcprops_t) :: tc               ! table-wide borders and cell margins
+        ! w:tblpPr, a table floating at its own place with text around it:
+        ! the frames its x and y count from ("text", "margin", "page"), the
+        ! offsets in twips or an alignment ("left", "center", "right", "top",
+        ! "bottom", ...), and the space kept free left, top, right and bottom
+        logical :: floating = .false.
+        character(len=8) :: h_anchor = "text", v_anchor = "text", x_spec = "", y_spec = ""
+        integer :: x = 0, y = 0
+        integer :: from_text(4) = 0
     end type table_t
 
     ! Conditional formats of table styles, in the order Word applies them.
@@ -1700,7 +1708,7 @@ contains
         integer(int64), intent(in) :: offset(2), extent(2)
         type(rprops_t), intent(in) :: rp
         character(*), intent(in) :: link
-        integer :: k, sppr, txbx, body, e
+        integer :: k, sppr, txbx, body, e, st
         associate (x => d%parts(part)%xml)
             call add_run(d, RUN_BOX, "", rp, part, r, link)
             associate (run => d%runs(d%n_runs))
@@ -1716,6 +1724,8 @@ contains
                 if (sppr > 0) then
                     e = direct_named(x, sppr, "solidFill")
                     if (e > 0) run%fill = color_of(d, x, e)
+                    e = direct_named(x, sppr, "gradFill")
+                    if (e > 0) run%fill = gradient_color(x, e)
                     e = direct_named(x, sppr, "ln")
                     if (e > 0) then
                         if (direct_named(x, e, "noFill") == 0) then
@@ -1724,6 +1734,25 @@ contains
                             k = direct_named(x, e, "solidFill")
                             run%line = 0
                             if (k > 0) run%line = color_of(d, x, k)
+                        end if
+                    end if
+                end if
+                ! without a fill or outline of its own, the shape's style gives them
+                st = direct_named(x, wsp, "style")
+                if (st > 0) then
+                    if (.not. has_fill(x, sppr)) then
+                        e = direct_named(x, st, "fillRef")
+                        if (e > 0) then
+                            if (xml_attr(x, e, "idx", "0") /= "0") run%fill = color_of(d, x, e)
+                        end if
+                    end if
+                    if (direct_named(x, sppr, "ln") == 0) then
+                        e = direct_named(x, st, "lnRef")
+                        if (e > 0) then
+                            if (xml_attr(x, e, "idx", "0") /= "0") then
+                                run%line = color_of(d, x, e)
+                                run%line_w = 9525
+                            end if
                         end if
                     end if
                 end if
@@ -1741,6 +1770,44 @@ contains
                 end if
             end associate
         end associate
+    contains
+        logical function has_fill(xd, sp)
+            type(xml_doc_t), intent(in) :: xd
+            integer, intent(in) :: sp
+            has_fill = .false.
+            if (sp <= 0) return
+            has_fill = direct_named(xd, sp, "solidFill") > 0 .or. direct_named(xd, sp, "gradFill") > 0 .or. &
+                direct_named(xd, sp, "noFill") > 0 .or. direct_named(xd, sp, "blipFill") > 0 .or. &
+                direct_named(xd, sp, "pattFill") > 0
+        end function has_fill
+
+        integer function gradient_color(xd, g) result(c)
+            !! A gradient drawn as the mean of its first and last stops.
+            type(xml_doc_t), intent(in) :: xd
+            integer, intent(in) :: g
+            integer :: lst, gs, c1, c2, n
+            c = -1
+            lst = direct_named(xd, g, "gsLst")
+            if (lst == 0) return
+            c1 = -1
+            c2 = -1
+            n = 0
+            gs = xd%nodes(lst)%first
+            do while (gs > 0)
+                if (xd%nodes(gs)%kind == XML_ELEMENT) then
+                    n = n + 1
+                    if (n == 1) c1 = color_of(d, xd, gs)
+                    c2 = color_of(d, xd, gs)
+                end if
+                gs = xd%nodes(gs)%next
+            end do
+            if (c1 < 0 .or. c2 < 0) then
+                c = max(c1, c2)
+                return
+            end if
+            c = ior(ior(ishft((ibits(c1, 16, 8) + ibits(c2, 16, 8)) / 2, 16), &
+                ishft((ibits(c1, 8, 8) + ibits(c2, 8, 8)) / 2, 8)), (ibits(c1, 0, 8) + ibits(c2, 0, 8)) / 2)
+        end function gradient_color
     end subroutine one_shape
 
     subroutine vml_picture(d, part, shape, rp, r, link)
@@ -1998,6 +2065,8 @@ contains
         type(xml_doc_t), intent(in) :: x
         integer, intent(in) :: parent
         character(*), intent(in) :: name
+        k = 0
+        if (parent <= 0) return
         k = x%nodes(parent)%first
         do while (k > 0)
             if (x%nodes(k)%kind == XML_ELEMENT) then
@@ -2347,6 +2416,21 @@ contains
                     t%width = percent(xml_attr(x, e, "w"))
                 end if
                 if (t%width <= 0) t%width_type = WIDTH_AUTO
+            end if
+            e = xml_child(x, tblpr, d%w, "tblpPr")
+            if (e > 0) then
+                t%floating = .true.
+                t%h_anchor = xml_attr(x, e, "horzAnchor", "text")
+                t%v_anchor = xml_attr(x, e, "vertAnchor", "text")
+                t%x_spec = xml_attr(x, e, "tblpXSpec", "")
+                t%y_spec = xml_attr(x, e, "tblpYSpec", "")
+                t%x = twips(x, e, "tblpX")
+                t%y = twips(x, e, "tblpY")
+                t%from_text = [twips(x, e, "leftFromText"), twips(x, e, "topFromText"), &
+                    twips(x, e, "rightFromText"), twips(x, e, "bottomFromText")]
+                if (t%x == UNSET) t%x = 0
+                if (t%y == UNSET) t%y = 0
+                where (t%from_text == UNSET) t%from_text = 0
             end if
             e = xml_child(x, tblpr, d%w, "tblLayout")
             if (e > 0) t%fixed = xml_attr(x, e, "type") == "fixed"
