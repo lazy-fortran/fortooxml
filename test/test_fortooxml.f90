@@ -21,6 +21,7 @@ program test_fortooxml
     call check_document()
     call check_table_style()
     call check_lists()
+    call check_edit()
     call check_helpy()
     write (*, '(a, i0, a, i0, a)') "fortooxml: ", checked, " checks, ", failures, " failures"
     if (failures > 0) error stop 1
@@ -504,6 +505,75 @@ contains
             call check(d%math%nodes(d%math%nodes(r%math)%kids(1))%kind == M_SUP, "its superscript")
         end associate
     end subroutine check_lists
+
+    subroutine check_edit()
+        !! Typing, deleting, splitting and joining paragraphs of the sample,
+        !! undo by an earlier part text, and the saved package read again.
+        type(docx_t) :: d, e
+        type(status_t) :: st
+        type(edit_place_t) :: at
+        integer, allocatable :: body(:)
+        integer :: k, first, h1, n
+        character(len=:), allocatable :: before
+        call docx_open(sample(), d, st)
+        body = docx_body_paras(d)
+        h1 = body(1)
+        k = body(2)
+        n = size(body)
+        first = d%paras(k)%first_run
+        call docx_insert(d, edit_place_t(k, first + 1, 0), "very ", st)
+        call check(st%ok() .and. docx_para_text(d, k) == "The field is very strong and steady, see the report.", &
+            "text typed into a run")
+        call check(d%runs(first + 1)%text == "very strong" .and. d%runs(first + 1)%rp%bold == 1, &
+            "typed text takes the run's formatting")
+        call check(docx_para_text(d, h1) == "Coil design review", "other paragraphs unchanged")
+        call check(docx_place_index(d, edit_place_t(k, first + 1, 5)) == 18, "place as index in its paragraph")
+        at = docx_place_at(d, k, 18)
+        call check(at%run == first + 1 .and. at%offset == 5, "index as place")
+        at = docx_place_at(d, k, 13)
+        call check(at%run == first .and. at%offset == 13, "an index between runs ends the earlier run")
+        before = d%parts(1)%xml%text
+        call docx_delete(d, edit_place_t(k, first, 4), edit_place_t(k, first + 2, 2), st)
+        call check(st%ok() .and. docx_para_text(d, k) == "The nd steady, see the report.", "deletion across runs")
+        call docx_restore(d, d%parts(1)%name, before, st)
+        call check(st%ok() .and. docx_para_text(d, k) == "The field is very strong and steady, see the report.", &
+            "undo by the earlier part text")
+        call docx_insert(d, edit_place_t(k, first, 3), achar(9), st)
+        call check(st%ok() .and. d%runs(first + 1)%kind == RUN_TAB .and. d%runs(first)%text == "The", &
+            "a typed tab becomes a tab")
+        call docx_delete(d, edit_place_t(k, first, 3), edit_place_t(k, first + 1, 1), st)
+        call check(st%ok() .and. docx_para_text(d, k) == "The field is very strong and steady, see the report.", &
+            "a tab deleted")
+        call docx_split(d, edit_place_t(k, first + 1, 5), st)
+        body = docx_body_paras(d)
+        call check(st%ok() .and. size(body) == n + 1, "Enter adds a paragraph")
+        call check(docx_para_text(d, body(2)) == "The field is very " .and. &
+            docx_para_text(d, body(3)) == "strong and steady, see the report.", "the paragraph split at the place")
+        call check(d%runs(d%paras(body(3))%first_run)%rp%bold == 1, "the second half keeps its formatting")
+        call docx_delete(d, edit_place_t(body(2), d%paras(body(2))%first_run + 1, 5), &
+            edit_place_t(body(3), 0, 0), st)
+        body = docx_body_paras(d)
+        call check(st%ok() .and. size(body) == n .and. docx_para_text(d, body(2)) == &
+            "The field is very strong and steady, see the report.", "deleting the paragraph mark joins paragraphs")
+        call docx_split(d, edit_place_t(h1, d%paras(h1)%first_run, 18), st)
+        body = docx_body_paras(d)
+        call check(st%ok() .and. docx_para_text(d, body(2)) == "" .and. d%paras(body(2))%n_runs == 0, &
+            "Enter at a paragraph's end gives an empty paragraph")
+        call docx_insert(d, edit_place_t(body(2), 0, 0), "Summary", st)
+        call check(st%ok() .and. docx_para_text(d, body(2)) == "Summary" .and. &
+            d%runs(d%paras(body(2))%first_run)%rp%size == 32, "typing into an empty paragraph in its style")
+        call docx_save(d, dir // "/typed.docx", st)
+        call check(st%ok(), "the edited document saves")
+        call docx_open_file(dir // "/typed.docx", e, st)
+        body = docx_body_paras(e)
+        call check(st%ok() .and. docx_para_text(e, body(2)) == "Summary" .and. &
+            docx_para_text(e, body(3)) == "The field is very strong and steady, see the report.", &
+            "the saved document reads back with its edits")
+        if (run("command -v soffice > /dev/null")) &
+            call check(run("cd " // dir // " && soffice --headless --convert-to txt typed.docx > /dev/null 2>&1 " // &
+                "&& grep -q 'Summary' typed.txt && grep -q 'very strong' typed.txt"), &
+                "LibreOffice opens the edited document and sees the edits")
+    end subroutine check_edit
 
     function item(num, level) result(x)
         integer, intent(in) :: num, level

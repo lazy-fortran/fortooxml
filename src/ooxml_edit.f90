@@ -1,0 +1,506 @@
+module ooxml_edit
+    !! Text edits of a Word document. A place is a paragraph, a run of it and
+    !! a byte offset in the run's text (0 before, 1 after a tab, break or
+    !! picture; run 0 is the start of the paragraph). Each edit patches the
+    !! XML of one part around the runs' elements, stores the part in the
+    !! package and reads the document again, so that every other byte and
+    !! part stays as it was.
+    use fortstd, only: status_t, status_fail, builder_t, STD_ERR_ARGUMENT
+    use ooxml_xml, only: xml_doc_t, xml_patch_t, xml_serialize, xml_escape, xml_name, xml_local, xml_child, XML_ELEMENT
+    use ooxml_package, only: package_t, package_replace, package_save
+    use ooxml_docx, only: docx_t, run_t, docx_load, RUN_TEXT
+    implicit none
+    private
+
+    type, public :: edit_place_t
+        integer :: para = 0, run = 0, offset = 0
+    end type edit_place_t
+
+    public :: docx_insert, docx_delete, docx_split, docx_restore, docx_save, docx_reload, docx_place_index, docx_place_at
+
+contains
+
+    subroutine docx_insert(d, at, text, st)
+        !! `text` inserted at a place; TAB becomes a tab and LF a line break,
+        !! in the formatting of the run at the place.
+        type(docx_t), intent(inout) :: d
+        type(edit_place_t), intent(in) :: at
+        character(*), intent(in) :: text
+        type(status_t), intent(out) :: st
+        type(xml_doc_t) :: x
+        type(run_t) :: r
+        type(xml_patch_t) :: patch
+        type(xml_patch_t), allocatable :: patches(:)
+        type(edit_place_t) :: p
+        integer :: part, pe, ppr, rpr
+        character(len=:), allocatable :: pre, inner
+        p = normal(d, at)
+        if (p%para < 1 .or. p%para > d%n_paras) then
+            st = status_fail(STD_ERR_ARGUMENT, "no paragraph to insert into")
+            return
+        end if
+        part = d%paras(p%para)%part
+        x = d%parts(part)%xml
+        if (p%run == 0) then
+            ! a paragraph without runs gets one in its mark's formatting
+            pe = d%paras(p%para)%node
+            pre = prefix(x, pe)
+            ppr = xml_child(x, pe, d%w, "pPr")
+            inner = ""
+            if (ppr > 0) then
+                rpr = xml_child(x, ppr, d%w, "rPr")
+                if (rpr > 0) inner = "<" // qualified(pre, "rPr") // ">" // children(x, rpr) // "</" // qualified(pre, "rPr") // ">"
+            end if
+            inner = "<" // qualified(pre, "r") // ">" // inner // runs_xml(pre, text) // "</" // qualified(pre, "r") // ">"
+            if (x%nodes(pe)%close_lo == x%nodes(pe)%open_lo) then
+                call set(patch, x%nodes(pe)%open_lo, x%nodes(pe)%close_hi, open_tag(x, pe) // inner // "</" // xml_name(x, pe) // ">")
+            else
+                call set(patch, x%nodes(pe)%close_lo, x%nodes(pe)%close_lo - 1, inner)
+            end if
+        else if (.not. editable(d, p%run)) then
+            st = status_fail(STD_ERR_ARGUMENT, "generated text cannot be edited")
+            return
+        else
+            r = d%runs(p%run)
+            if (r%kind == RUN_TEXT) then
+                patch = span_patch(d, p%run, r%text(1:p%offset) // achar(0) // r%text(p%offset + 1:), text)
+            else if (p%offset == 0) then
+                call set(patch, x%nodes(r%t_first)%open_lo, x%nodes(r%t_first)%open_lo - 1, runs_xml(prefix(x, r%node), text))
+            else
+                call set(patch, x%nodes(r%t_last)%close_hi + 1, x%nodes(r%t_last)%close_hi, runs_xml(prefix(x, r%node), text))
+            end if
+        end if
+        allocate (patches(0))
+        call push_patch(patches, patch)
+        call apply(d, part, patches, st)
+    end subroutine docx_insert
+
+    subroutine docx_delete(d, from, to, st)
+        !! The text between two places removed; across paragraphs the first
+        !! paragraph keeps its properties and takes the rest of the last, and
+        !! everything between them goes. Both paragraphs must share a parent
+        !! (the body, one table cell, one text box).
+        type(docx_t), intent(inout) :: d
+        type(edit_place_t), intent(in) :: from, to
+        type(status_t), intent(out) :: st
+        type(xml_doc_t) :: x
+        type(run_t) :: r
+        type(edit_place_t) :: a, b
+        type(xml_patch_t), allocatable :: patches(:)
+        integer :: part, j, j_lo, j_hi, n, p1, p2, start, lo, hi
+        a = normal(d, from)
+        b = normal(d, to)
+        if (later(a, b)) then
+            a = normal(d, to)
+            b = normal(d, from)
+        end if
+        if (a%para < 1 .or. b%para > d%n_paras) then
+            st = status_fail(STD_ERR_ARGUMENT, "no paragraph to delete from")
+            return
+        end if
+        part = d%paras(a%para)%part
+        p1 = d%paras(a%para)%node
+        p2 = d%paras(b%para)%node
+        x = d%parts(part)%xml
+        if (a%para /= b%para) then
+            if (d%paras(b%para)%part /= part .or. x%nodes(p1)%parent /= x%nodes(p2)%parent) then
+                st = status_fail(STD_ERR_ARGUMENT, "a deletion cannot join these paragraphs")
+                return
+            end if
+        end if
+        allocate (patches(0))
+        ! runs from the first place to the end of its paragraph, or to the
+        ! second place, and from the start of the last paragraph to it
+        do n = 1, 2
+            if (n == 2 .and. a%para == b%para) exit
+            if (n == 1) then
+                j_lo = max(a%run, d%paras(a%para)%first_run)
+                j_hi = d%paras(a%para)%first_run + d%paras(a%para)%n_runs - 1
+                if (a%para == b%para) j_hi = b%run
+            else
+                j_lo = d%paras(b%para)%first_run
+                j_hi = b%run
+            end if
+            do j = j_lo, j_hi
+                if (.not. editable(d, j)) cycle
+                if (j > j_lo) then
+                    if (d%runs(j)%t_first == d%runs(j - 1)%t_first) cycle
+                end if
+                r = d%runs(j)
+                if (r%kind == RUN_TEXT) then
+                    ! bytes lo:hi of the run's text go
+                    lo = 1
+                    hi = len(r%text)
+                    if (j == a%run) lo = a%offset + 1
+                    if (j == b%run) hi = min(hi, b%offset)
+                    if (hi < lo) cycle
+                    call push_patch(patches, span_patch(d, j, r%text(1:lo - 1) // r%text(hi + 1:), ""))
+                else
+                    if (j == a%run .and. a%offset > 0) cycle
+                    if (j == b%run .and. b%offset == 0) cycle
+                    call push(patches, x%nodes(r%t_first)%open_lo, x%nodes(r%t_last)%close_hi, "")
+                end if
+            end do
+        end do
+        if (a%para /= b%para) then
+            ! the first paragraph's end tag through the last one's properties
+            start = content_start(d, x, p2)
+            if (x%nodes(p1)%close_lo == x%nodes(p1)%open_lo) then
+                call push(patches, x%nodes(p1)%open_lo, start - 1, open_tag(x, p1))
+            else if (x%nodes(p2)%close_lo == x%nodes(p2)%open_lo) then
+                call push(patches, x%nodes(p1)%close_lo, x%nodes(p2)%close_hi, x%text(x%nodes(p1)%close_lo:x%nodes(p1)%close_hi))
+            else
+                call push(patches, x%nodes(p1)%close_lo, start - 1, "")
+            end if
+        end if
+        if (size(patches) == 0) return
+        call apply(d, part, patches, st)
+    end subroutine docx_delete
+
+    subroutine docx_split(d, at, st)
+        !! The paragraph split at a place: the text after it moves into a new
+        !! paragraph with the same properties, which also takes over a
+        !! section break the paragraph ends.
+        type(docx_t), intent(inout) :: d
+        type(edit_place_t), intent(in) :: at
+        type(status_t), intent(out) :: st
+        type(xml_doc_t) :: x
+        type(run_t) :: r
+        type(edit_place_t) :: p
+        type(xml_patch_t), allocatable :: patches(:)
+        integer :: part, pe, ppr, sect, a, chain(16), n, k
+        character(len=:), allocatable :: closes, opens, pre
+        p = normal(d, at)
+        if (p%para < 1 .or. p%para > d%n_paras) then
+            st = status_fail(STD_ERR_ARGUMENT, "no paragraph to split")
+            return
+        end if
+        part = d%paras(p%para)%part
+        pe = d%paras(p%para)%node
+        allocate (patches(0))
+        x = d%parts(part)%xml
+        pre = prefix(x, pe)
+        ppr = xml_child(x, pe, d%w, "pPr")
+        sect = 0
+        if (ppr > 0) sect = xml_child(x, ppr, d%w, "sectPr")
+        if (p%run == 0) then
+            ! a paragraph without runs: an empty copy before it
+            if (x%nodes(pe)%close_lo == x%nodes(pe)%open_lo) then
+                opens = "<" // xml_name(x, pe) // "/>"
+            else
+                opens = "<" // qualified(pre, "p") // ">"
+                if (ppr > 0) opens = opens // without(x, ppr, sect)
+                opens = opens // "</" // qualified(pre, "p") // ">"
+            end if
+            call push(patches, x%nodes(pe)%open_lo, x%nodes(pe)%open_lo - 1, opens)
+        else if (.not. editable(d, p%run)) then
+            st = status_fail(STD_ERR_ARGUMENT, "generated text cannot be edited")
+            return
+        else
+            ! close the run and its ancestors up to the paragraph, then
+            ! open them again (paragraph and run with their properties)
+            n = 0
+            a = d%runs(p%run)%node
+            do while (a > 0 .and. n < size(chain))
+                n = n + 1
+                chain(n) = a
+                if (a == pe) exit
+                a = x%nodes(a)%parent
+            end do
+            closes = ""
+            opens = ""
+            do k = 1, n
+                closes = closes // x%text(x%nodes(chain(k))%close_lo:x%nodes(chain(k))%close_hi)
+            end do
+            do k = n, 1, -1
+                if (chain(k) == pe) then
+                    opens = opens // "<" // qualified(pre, "p") // ">"
+                    if (ppr > 0) opens = opens // x%text(x%nodes(ppr)%open_lo:x%nodes(ppr)%close_hi)
+                else if (k == 1) then
+                    opens = opens // "<" // xml_name(x, chain(k)) // ">"
+                    a = xml_child(x, chain(k), d%w, "rPr")
+                    if (a > 0) opens = opens // x%text(x%nodes(a)%open_lo:x%nodes(a)%close_hi)
+                else
+                    opens = opens // open_tag(x, chain(k))
+                end if
+            end do
+            r = d%runs(p%run)
+            if (r%kind == RUN_TEXT) then
+                call push_patch(patches, span_patch(d, p%run, r%text(1:p%offset) // achar(0) // r%text(p%offset + 1:), "", closes // opens))
+            else if (p%offset == 0) then
+                call push(patches, x%nodes(r%t_first)%open_lo, x%nodes(r%t_first)%open_lo - 1, closes // opens)
+            else
+                call push(patches, x%nodes(r%t_last)%close_hi + 1, x%nodes(r%t_last)%close_hi, closes // opens)
+            end if
+            ! the section break moves to the second paragraph
+            if (sect > 0) call push(patches, x%nodes(sect)%open_lo, x%nodes(sect)%close_hi, "")
+        end if
+        call apply(d, part, patches, st)
+    end subroutine docx_split
+
+    subroutine docx_restore(d, name, text, st)
+        !! Part `name` set to `text` (an earlier state, for undo).
+        type(docx_t), intent(inout) :: d
+        character(*), intent(in) :: name, text
+        type(status_t), intent(out) :: st
+        call package_replace(d%pkg, name, text)
+        call docx_reload(d, st)
+    end subroutine docx_restore
+
+    subroutine docx_save(d, path, st)
+        type(docx_t), intent(in) :: d
+        character(*), intent(in) :: path
+        type(status_t), intent(out) :: st
+        call package_save(d%pkg, path, st)
+    end subroutine docx_save
+
+    subroutine docx_reload(d, st)
+        !! The model read again from the package with its replaced parts.
+        type(docx_t), intent(inout) :: d
+        type(status_t), intent(out) :: st
+        type(package_t), allocatable :: pkg
+        allocate (pkg, source=d%pkg)
+        call clear(d)
+        d%pkg = pkg
+        call docx_load(d, st)
+    end subroutine docx_reload
+
+    subroutine clear(d)
+        type(docx_t), intent(out) :: d
+    end subroutine clear
+
+    ! --- places ----------------------------------------------------------------
+
+    integer function docx_place_index(d, at) result(k)
+        !! The place as a byte index in its paragraph's text (a tab, break or
+        !! picture counting one), which edits inside the paragraph keep.
+        type(docx_t), intent(in) :: d
+        type(edit_place_t), intent(in) :: at
+        integer :: j
+        k = 0
+        if (at%para < 1 .or. at%para > d%n_paras .or. at%run == 0) return
+        do j = d%paras(at%para)%first_run, at%run - 1
+            k = k + run_length(d, j)
+        end do
+        k = k + at%offset
+    end function docx_place_index
+
+    type(edit_place_t) function docx_place_at(d, para, index) result(at)
+        !! The place at byte `index` of a paragraph's text: in the run that
+        !! holds it, at the end of a run rather than the start of the next.
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: para, index
+        integer :: j, k, n
+        at = edit_place_t(para, 0, 0)
+        if (para < 1 .or. para > d%n_paras) return
+        k = 0
+        do j = d%paras(para)%first_run, d%paras(para)%first_run + d%paras(para)%n_runs - 1
+            n = run_length(d, j)
+            at = edit_place_t(para, j, min(n, index - k))
+            if (index - k <= n .and. d%runs(j)%kind == RUN_TEXT) return
+            if (index - k < n) return
+            k = k + n
+        end do
+    end function docx_place_at
+
+    integer function run_length(d, j) result(n)
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: j
+        if (d%runs(j)%kind == RUN_TEXT) then
+            n = 0
+            if (allocated(d%runs(j)%text)) n = len(d%runs(j)%text)
+        else
+            n = 1
+        end if
+    end function run_length
+
+    type(edit_place_t) function normal(d, at) result(p)
+        !! Run 0 of a paragraph with runs as the start of its first run.
+        type(docx_t), intent(in) :: d
+        type(edit_place_t), intent(in) :: at
+        p = at
+        if (p%para < 1 .or. p%para > d%n_paras) return
+        if (p%run == 0 .and. d%paras(p%para)%n_runs > 0) then
+            p%run = d%paras(p%para)%first_run
+            p%offset = 0
+        end if
+    end function normal
+
+    logical function later(a, b)
+        type(edit_place_t), intent(in) :: a, b
+        later = a%para > b%para .or. (a%para == b%para .and. (a%run > b%run .or. (a%run == b%run .and. a%offset > b%offset)))
+    end function later
+
+    logical function editable(d, j)
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: j
+        editable = .false.
+        if (j < 1 .or. j > d%n_runs) return
+        editable = d%runs(j)%t_first > 0
+    end function editable
+
+    ! --- XML -------------------------------------------------------------------
+
+    function span_patch(d, j, text, insert, mark) result(patch)
+        !! The elements of run j replaced by `text` as runs' content; a NUL in
+        !! `text` stands for `insert`, and for `mark` (raw XML) after it.
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: j
+        character(*), intent(in) :: text, insert
+        character(*), intent(in), optional :: mark
+        type(xml_patch_t) :: patch
+        character(len=:), allocatable :: pre, name, body
+        integer :: k, part, lo, hi
+        part = d%runs(j)%part
+        pre = prefix(d%parts(part)%xml, d%runs(j)%node)
+        name = "t"
+        if (xml_local(d%parts(part)%xml, d%runs(j)%t_first) == "delText") name = "delText"
+        lo = d%parts(part)%xml%nodes(d%runs(j)%t_first)%open_lo
+        hi = d%parts(part)%xml%nodes(d%runs(j)%t_last)%close_hi
+        k = index(text, achar(0))
+        if (k == 0) then
+            body = runs_xml(pre, text, name)
+        else if (present(mark)) then
+            body = runs_xml(pre, text(1:k - 1) // insert, name) // mark // runs_xml(pre, text(k + 1:), name)
+        else
+            body = runs_xml(pre, text(1:k - 1) // insert // text(k + 1:), name)
+        end if
+        patch%lo = lo
+        patch%hi = hi
+        patch%text = body
+    end function span_patch
+
+    function runs_xml(pre, text, name) result(s)
+        !! Run content for `text`: text elements, w:tab for TAB, w:br for LF.
+        character(*), intent(in) :: pre, text
+        character(*), intent(in), optional :: name
+        character(len=:), allocatable :: s
+        type(builder_t) :: b
+        character(len=:), allocatable :: t
+        integer :: lo, k
+        t = "t"
+        if (present(name)) t = name
+        lo = 1
+        do k = 1, len(text) + 1
+            if (k <= len(text)) then
+                if (text(k:k) /= achar(9) .and. text(k:k) /= achar(10)) cycle
+            end if
+            if (k > lo) call b%add("<" // qualified(pre, t) // ' xml:space="preserve">' // xml_escape(text(lo:k - 1)) // "</" // qualified(pre, t) // ">")
+            if (k <= len(text)) then
+                if (text(k:k) == achar(9)) call b%add("<" // qualified(pre, "tab") // "/>")
+                if (text(k:k) == achar(10)) call b%add("<" // qualified(pre, "br") // "/>")
+            end if
+            lo = k + 1
+        end do
+        s = b%str()
+    end function runs_xml
+
+    function prefix(x, e) result(pre)
+        !! The namespace prefix of element e ("" for none).
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: e
+        character(len=:), allocatable :: pre, name
+        integer :: k
+        name = xml_name(x, e)
+        k = index(name, ":")
+        pre = name(1:max(0, k - 1))
+    end function prefix
+
+    pure function qualified(pre, local) result(s)
+        character(*), intent(in) :: pre, local
+        character(len=:), allocatable :: s
+        if (len(pre) == 0) then
+            s = local
+        else
+            s = pre // ":" // local
+        end if
+    end function qualified
+
+    function open_tag(x, e) result(s)
+        !! The start tag of e, as a start tag also when e is empty.
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: e
+        character(len=:), allocatable :: s
+        s = x%text(x%nodes(e)%open_lo:x%nodes(e)%open_hi)
+        if (x%nodes(e)%close_lo == x%nodes(e)%open_lo) then
+            s = s(1:len(s) - 2)
+            s = trim(s) // ">"
+        end if
+    end function open_tag
+
+    function children(x, e) result(s)
+        !! The content of e between its tags.
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: e
+        character(len=:), allocatable :: s
+        s = ""
+        if (x%nodes(e)%close_lo /= x%nodes(e)%open_lo) s = x%text(x%nodes(e)%open_hi + 1:x%nodes(e)%close_lo - 1)
+    end function children
+
+    function without(x, e, cut) result(s)
+        !! Element e as text without its child `cut` (0 for none).
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: e, cut
+        character(len=:), allocatable :: s
+        if (cut == 0) then
+            s = x%text(x%nodes(e)%open_lo:x%nodes(e)%close_hi)
+        else
+            s = x%text(x%nodes(e)%open_lo:x%nodes(cut)%open_lo - 1) // x%text(x%nodes(cut)%close_hi + 1:x%nodes(e)%close_hi)
+        end if
+    end function without
+
+    integer function content_start(d, x, p) result(k)
+        !! The first byte of paragraph p after its start tag and properties.
+        type(docx_t), intent(in) :: d
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: p
+        integer :: ppr
+        ppr = xml_child(x, p, d%w, "pPr")
+        if (ppr > 0) then
+            k = x%nodes(ppr)%close_hi + 1
+        else
+            k = x%nodes(p)%open_hi + 1
+        end if
+    end function content_start
+
+    subroutine set(p, lo, hi, text)
+        type(xml_patch_t), intent(out) :: p
+        integer, intent(in) :: lo, hi
+        character(*), intent(in) :: text
+        p%lo = lo
+        p%hi = hi
+        p%text = text
+    end subroutine set
+
+    subroutine push(list, lo, hi, text)
+        type(xml_patch_t), allocatable, intent(inout) :: list(:)
+        integer, intent(in) :: lo, hi
+        character(*), intent(in) :: text
+        type(xml_patch_t) :: p
+        call set(p, lo, hi, text)
+        call push_patch(list, p)
+    end subroutine push
+
+    subroutine push_patch(list, p)
+        type(xml_patch_t), allocatable, intent(inout) :: list(:)
+        type(xml_patch_t), intent(in) :: p
+        type(xml_patch_t), allocatable :: grown(:)
+        integer :: k
+        allocate (grown(size(list) + 1))
+        do k = 1, size(list)
+            grown(k) = list(k)
+        end do
+        grown(size(list) + 1) = p
+        call move_alloc(grown, list)
+    end subroutine push_patch
+
+    subroutine apply(d, part, patches, st)
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: part
+        type(xml_patch_t), intent(in) :: patches(:)
+        type(status_t), intent(out) :: st
+        call package_replace(d%pkg, d%parts(part)%name, xml_serialize(d%parts(part)%xml, patches))
+        call docx_reload(d, st)
+    end subroutine apply
+
+end module ooxml_edit

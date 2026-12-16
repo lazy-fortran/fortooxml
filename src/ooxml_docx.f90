@@ -69,6 +69,10 @@ module ooxml_docx
         ! a tracked change: CHANGE_INSERT or CHANGE_DELETE, by its author; the
         ! comment whose range holds the run (index into docx_t%comments)
         integer :: change = CHANGE_NONE
+        ! the first and last child element of the w:r that the run comes from
+        ! (its w:t elements, a w:tab, a w:drawing, ...), the span an edit
+        ! replaces; 0 for text that layout or numbering generates
+        integer :: t_first = 0, t_last = 0
         character(len=64) :: author = ""
         integer :: comment = 0
         ! pictures: the cropped share of each edge (left, top, right, bottom)
@@ -274,7 +278,7 @@ module ooxml_docx
         integer :: field_checkbox = -1      ! a form checkbox field: 0 clear, 1 checked
     end type docx_t
 
-    public :: docx_open, docx_open_file, docx_para_text, docx_body_paras, docx_font, &
+    public :: docx_open, docx_open_file, docx_load, docx_para_text, docx_body_paras, docx_font, &
         docx_font_alternative
 
 contains
@@ -296,10 +300,18 @@ contains
         integer(int8), intent(in) :: bytes(:)
         type(docx_t), intent(out) :: d
         type(status_t), intent(out) :: st
-        character(len=:), allocatable :: main
-        integer :: body, k
         call package_open(bytes, d%pkg, st)
         if (.not. st%ok()) return
+        call docx_load(d, st)
+    end subroutine docx_open
+
+    subroutine docx_load(d, st)
+        !! The document model of the package in d%pkg (read again after edits
+        !! replaced its parts).
+        type(docx_t), intent(inout) :: d
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: main
+        integer :: body, k
         allocate (d%parts(4), d%runs(256), d%paras(64), d%tables(8), d%blocks(64))
         allocate (d%styles(0), d%abstracts(0), d%nums(0), d%sections(0))
         call package_main(d%pkg, main, st)
@@ -335,7 +347,7 @@ contains
         call load_comments(d)
         call load_notes(d, REL_FOOTNOTES, .false.)
         call load_notes(d, REL_ENDNOTES, .true.)
-    end subroutine docx_open
+    end subroutine docx_load
 
     ! --- parts, theme, styles, numbering -------------------------------------
 
@@ -1312,8 +1324,10 @@ contains
         type(rprops_t) :: direct, rp, crp
         type(pprops_t) :: unused
         type(builder_t) :: text
-        integer :: c, e, s
+        integer :: c, e, s, t_first, t_last, n0
         character(len=:), allocatable :: kind, v
+        t_first = 0
+        t_last = 0
         associate (x => d%parts(part)%xml)
             direct = read_rprops(x, xml_child(x, r, d%w, "rPr"), d%w)
         end associate
@@ -1325,6 +1339,7 @@ contains
         c = d%parts(part)%xml%nodes(r)%first
         do while (c > 0)
             if (d%parts(part)%xml%nodes(c)%kind == XML_ELEMENT) then
+                n0 = d%n_runs
                 associate (x => d%parts(part)%xml)
                     if (xml_is(x, c, d%w, "fldChar")) then
                         kind = xml_attr(x, c, "fldCharType")
@@ -1364,6 +1379,8 @@ contains
                     else if (field_hidden > 0 .or. rp%vanish == 1) then
                         continue
                     else if (xml_is(x, c, d%w, "t") .or. xml_is(x, c, d%w, "delText")) then
+                        if (text%n == 0) t_first = c
+                        t_last = c
                         call text%add(xml_content(x, c))
                     else if (xml_is(x, c, d%w, "tab") .or. xml_is(x, c, d%w, "ptab")) then
                         call flush()
@@ -1377,8 +1394,12 @@ contains
                         call flush()
                         call add_run(d, RUN_BREAK, "", rp, part, r, link)
                     else if (xml_is(x, c, d%w, "noBreakHyphen")) then
+                        if (text%n == 0) t_first = c
+                        t_last = c
                         call text%add("-")
                     else if (xml_is(x, c, d%w, "sym")) then
+                        if (text%n == 0) t_first = c
+                        t_last = c
                         call text%add(bullet(utf8_encode(hex_value(xml_attr(x, c, "char")))))
                     else if (xml_is(x, c, d%w, "footnoteRef") .or. xml_is(x, c, d%w, "endnoteRef")) then
                         ! a note's own number mark
@@ -1412,6 +1433,16 @@ contains
                         call flush()
                         call parse_pict(d, part, c, rp, r, link)
                     end if
+                    ! runs of this element (not text flushed before it, nor
+                    ! a field's computed result) span the element
+                    if (.not. xml_is(x, c, d%w, "fldChar")) then
+                        do e = n0 + 1, d%n_runs
+                            if (d%runs(e)%t_first == 0) then
+                                d%runs(e)%t_first = c
+                                d%runs(e)%t_last = c
+                            end if
+                        end do
+                    end if
                 end associate
             end if
             c = d%parts(part)%xml%nodes(c)%next
@@ -1421,6 +1452,8 @@ contains
         subroutine flush()
             if (text%n == 0) return
             call add_run(d, RUN_TEXT, text%str(), rp, part, r, link)
+            d%runs(d%n_runs)%t_first = t_first
+            d%runs(d%n_runs)%t_last = t_last
             call text%clear()
         end subroutine flush
     end subroutine parse_run
