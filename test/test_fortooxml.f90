@@ -238,7 +238,9 @@ contains
             'w:w="5000"/><w:tblLayout w:type="fixed"/><w:tblLook w:firstRow="1" w:val="0000"/>' // &
             '</w:tblPr><w:tblGrid><w:gridCol w:w="1980"/><w:gridCol w:w="1980"/></w:tblGrid>' // &
             row // row // row // '</w:tbl>' // &
-            '<w:p><w:pPr><w:pBdr><w:top w:val="single" w:sz="8" w:space="4"/><w:between ' // &
+            '<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="9000"/><w:tab w:val="left" ' // &
+            'w:pos="720"/><w:tab w:val="clear" w:pos="720"/></w:tabs>' // &
+            '<w:pBdr><w:top w:val="single" w:sz="8" w:space="4"/><w:between ' // &
             'w:val="double" w:sz="4" w:space="1"/></w:pBdr>' // &
             '<w:rPr><w:sz w:val="40"/></w:rPr><w:sectPr><w:type w:val="nextPage"/>' // &
             '</w:sectPr></w:pPr></w:p>' // &
@@ -249,7 +251,8 @@ contains
             '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData>' // &
             '<a:blip r:embed="rIdX" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/' // &
             'relationships"/></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>' // &
-            '<w:sectPr><w:type w:val="continuous"/><w:cols w:num="2" w:space="360"/></w:sectPr>' // &
+            '<w:sectPr><w:type w:val="continuous"/><w:cols w:num="2" w:space="360"/><w:titlePg/>' // &
+            '</w:sectPr>' // &
             '</w:body></w:document>'))
         call zip_finish(z, bytes)
         call docx_open(bytes, d, st)
@@ -297,6 +300,11 @@ contains
         call check(d%paras(k)%pp%border(1)%style == BORDER_SINGLE .and. d%paras(k)%pp%border(1)%size == 8 &
             .and. d%paras(k)%pp%border(1)%space == 4 .and. d%paras(k)%pp%border(5)%style == BORDER_DOUBLE &
             .and. d%paras(k)%pp%border(3)%style == UNSET, "paragraph borders with their spacing")
+        call check(d%paras(k)%pp%n_tabs == 1 .and. d%paras(k)%pp%tab_pos(1) == 9000 .and. &
+            d%paras(k)%pp%tab_kind(1) == TAB_RIGHT, "tab stops, a cleared one removed")
+        call check(d%default_tab == 720, "default tab stops every half inch without settings")
+        if (size(d%sections) == 2) call check(d%sections(2)%title_page .and. &
+            .not. d%sections(1)%title_page, "title page of a section")
         call check(docx_font_alternative(d, "Times Roman") == "Times New Roman" .and. &
             docx_font_alternative(d, "Helv") == "Arial" .and. docx_font_alternative(d, "Other") == "", &
             "font alternatives from the font table")
