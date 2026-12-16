@@ -1297,6 +1297,11 @@ contains
                 end if
                 k = x%nodes(k)%next
             end do
+            ! a group draws its shapes and pictures each at its place
+            if (first_named(x, holder, "wgp") > 0) then
+                call shape_box(d, part, holder, ext, rp, r, link)
+                return
+            end if
             do k = holder, x%n
                 if (x%nodes(k)%kind == XML_ELEMENT) then
                     if (xml_local(x, k) == "blip") then
@@ -1389,7 +1394,7 @@ contains
             c = x%nodes(grp)%first
             do while (c > 0)
                 if (x%nodes(c)%kind == XML_ELEMENT) then
-                    if (xml_local(x, c) == "wsp") then
+                    if (xml_local(x, c) == "wsp" .or. xml_local(x, c) == "pic") then
                         off = 0
                         size = 0
                         xf = first_named(x, c, "xfrm")
@@ -1401,14 +1406,44 @@ contains
                         end if
                         cx = nint(real(size(1)) * sx, int64)
                         cy = nint(real(size(2)) * sy, int64)
-                        call one_shape(d, part, holder, c, [nint(real(off(1) - choff(1)) * sx, int64), &
-                            nint(real(off(2) - choff(2)) * sy, int64)], [cx, cy], rp, r, link)
+                        if (xml_local(x, c) == "pic") then
+                            call group_picture(d, part, holder, c, [nint(real(off(1) - choff(1)) * sx, &
+                                int64), nint(real(off(2) - choff(2)) * sy, int64)], [cx, cy], rp, r, link)
+                        else
+                            call one_shape(d, part, holder, c, [nint(real(off(1) - choff(1)) * sx, int64), &
+                                nint(real(off(2) - choff(2)) * sy, int64)], [cx, cy], rp, r, link)
+                        end if
                     end if
                 end if
                 c = x%nodes(c)%next
             end do
         end associate
     end subroutine shape_box
+
+    subroutine group_picture(d, part, holder, pic, offset, extent, rp, r, link)
+        !! A picture of a group as an image run at its place in the group.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: part, holder, pic, r
+        integer(int64), intent(in) :: offset(2), extent(2)
+        type(rprops_t), intent(in) :: rp
+        character(*), intent(in) :: link
+        integer :: blip
+        character(len=:), allocatable :: target
+        associate (x => d%parts(part)%xml)
+            blip = first_named(x, pic, "blip")
+            if (blip == 0) return
+            target = rel_target(d, part, xml_attr(x, blip, "embed"))
+            call add_run(d, RUN_IMAGE, "", rp, part, r, link)
+            d%runs(d%n_runs)%image = target
+            d%runs(d%n_runs)%floating = xml_local(x, holder) == "anchor"
+            if (d%runs(d%n_runs)%floating) call read_anchor(x, holder, d%runs(d%n_runs))
+            d%runs(d%n_runs)%cx = extent(1)
+            d%runs(d%n_runs)%cy = extent(2)
+            d%runs(d%n_runs)%dx = offset(1)
+            d%runs(d%n_runs)%dy = offset(2)
+            call picture_frame(d, x, pic, d%runs(d%n_runs))
+        end associate
+    end subroutine group_picture
 
     subroutine one_shape(d, part, holder, wsp, offset, extent, rp, r, link)
         !! One shape as a box run: the anchor of `holder`, its offset in the
