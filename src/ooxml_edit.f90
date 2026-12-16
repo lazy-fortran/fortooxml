@@ -10,8 +10,8 @@ module ooxml_edit
     use ooxml_xml, only: xml_doc_t, xml_patch_t, xml_serialize, xml_escape, xml_name, xml_local, xml_child, &
         xml_attr, xml_content, xml_parse, xml_ns_number, XML_ELEMENT
     use ooxml_package, only: package_t, package_replace, package_save, package_has, package_add_rel, &
-        package_add_default, package_part, REL_IMAGE
-    use ooxml_docx, only: docx_t, run_t, docx_load, RUN_TEXT, CHANGE_INSERT, CHANGE_DELETE
+        package_add_default, package_part, REL_IMAGE, REL_NUMBERING, package_add_override
+    use ooxml_docx, only: docx_t, run_t, docx_load, RUN_TEXT, CHANGE_INSERT, CHANGE_DELETE, rel_target
     implicit none
     private
 
@@ -21,7 +21,8 @@ module ooxml_edit
 
     public :: docx_insert, docx_delete, docx_split, docx_restore, docx_save, docx_reload, &
         docx_place_index, docx_place_at, docx_format, docx_para_style, docx_review, &
-        docx_insert_picture, docx_insert_row, docx_delete_row, docx_next_cell, docx_para_prop
+        docx_insert_picture, docx_insert_row, docx_delete_row, docx_next_cell, docx_para_prop, docx_list, &
+        docx_insert_table
 
     integer :: last_id = 0      ! the last id given to a tracked change or drawing
 
@@ -469,16 +470,18 @@ contains
         call apply(d, part, patches, st)
     end subroutine docx_para_style
 
-    subroutine docx_para_prop(d, para, name, attrs, st)
+    subroutine docx_para_prop(d, para, name, attrs, st, inner)
         !! Paragraph property `name` (jc, ind, spacing, ...) set on a paragraph
         !! as an element with the attributes of `attrs`, "key=value" pairs
         !! separated by spaces ("val=center", "left=720 hanging=360"), in the
         !! document's namespace prefix and in schema order; "" for `attrs`
-        !! removes the property.
+        !! removes the property. With `inner`, the element holds that XML
+        !! (w:numPr's w:ilvl and w:numId).
         type(docx_t), intent(inout) :: d
         integer, intent(in) :: para
         character(*), intent(in) :: name, attrs
         type(status_t), intent(out) :: st
+        character(*), intent(in), optional :: inner
         character(*), parameter :: ORDER = " pStyle keepNext keepLines pageBreakBefore framePr widowControl " // &
             "numPr suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap overflowPunct " // &
             "topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind " // &
@@ -495,7 +498,9 @@ contains
         pe = d%paras(para)%node
         pre = prefix(x, pe)
         el = ""
-        if (len_trim(attrs) > 0) then
+        if (present(inner)) then
+            el = "<" // qualified(pre, name) // ">" // inner // "</" // qualified(pre, name) // ">"
+        else if (len_trim(attrs) > 0) then
             el = "<" // qualified(pre, name)
             lo = 1
             do while (lo <= len_trim(attrs))
@@ -550,6 +555,212 @@ contains
             body // "</" // xml_name(x, ppr) // ">")
         call apply(d, part, patches, st)
     end subroutine docx_para_prop
+
+    subroutine docx_list(d, first, last, kind, st)
+        !! Paragraphs `first` to `last` made a bulleted ("bullet") or numbered
+        !! ("number") list at level 0, or taken out of their list (""). The
+        !! list definitions are added to the numbering part once, which is
+        !! made where the document has none.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: first, last
+        character(*), intent(in) :: kind
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: name, text, id, pre
+        integer :: num, k, part
+        type(xml_doc_t) :: x
+        type(xml_patch_t), allocatable :: patches(:)
+        if (first < 1 .or. last > d%n_paras .or. first > last) return
+        num = 0
+        if (len(kind) > 0) then
+            name = rel_target(d, 1, "", REL_NUMBERING)
+            if (len(name) == 0) then
+                name = "word/numbering.xml"
+                call package_replace(d%pkg, name, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' // &
+                    '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' // &
+                    '</w:numbering>')
+                call package_add_rel(d%pkg, d%parts(1)%name, REL_NUMBERING, "numbering.xml", id)
+                call package_add_override(d%pkg, name, "application/vnd.openxmlformats-officedocument." // &
+                    "wordprocessingml.numbering+xml")
+            end if
+            call package_part(d%pkg, name, text, st)
+            if (.not. st%ok()) return
+            call list_definition(text, kind, num)
+            call package_replace(d%pkg, name, text)
+            call docx_reload(d, st)
+            if (.not. st%ok()) return
+        end if
+        ! each paragraph's w:numPr, in the paragraph's part
+        do k = first, last
+            part = d%paras(k)%part
+            x = d%parts(part)%xml
+            pre = prefix(x, d%paras(k)%node)
+            if (num > 0) then
+                call docx_para_prop(d, k, "numPr", "", st, inner="<" // qualified(pre, "ilvl") // " " // &
+                    qualified(pre, "val") // '="0"/><' // qualified(pre, "numId") // " " // qualified(pre, "val") // &
+                    '="' // itoa(num) // '"/>')
+            else if (d%paras(k)%pp%num_id > 0 .and. xml_child(x, xml_child(x, d%paras(k)%node, d%w, "pPr"), &
+                d%w, "numPr") == 0) then
+                ! a list of the paragraph's style ends with number 0
+                call docx_para_prop(d, k, "numPr", "", st, inner="<" // qualified(pre, "numId") // " " // &
+                    qualified(pre, "val") // '="0"/>')
+            else
+                call docx_para_prop(d, k, "numPr", "", st)
+            end if
+            if (.not. st%ok()) return
+        end do
+        if (allocated(patches)) continue
+    end subroutine docx_list
+
+    subroutine list_definition(text, kind, num)
+        !! The w:num of numbering part `text` for a list of `kind`, added with
+        !! its w:abstractNum (named "fortoffice bullet" or "fortoffice number")
+        !! where the part does not have it yet.
+        character(len=:), allocatable, intent(inout) :: text
+        character(*), intent(in) :: kind
+        integer, intent(out) :: num
+        character(len=:), allocatable :: abs, lvls, label, fmt, tag
+        integer :: a, at, k, ab, i
+        tag = 'w:val="fortoffice ' // kind // '"'
+        a = index(text, tag)
+        if (a > 0) then
+            ! its abstract number, then the w:num that refers to it
+            i = index(text(1:a), 'w:abstractNumId="', back=.true.)
+            ab = number_after(text, i + 16)
+            i = index(text, '<w:abstractNumId w:val="' // itoa(ab) // '"/>')
+            if (i > 0) then
+                k = index(text(1:i), 'w:numId="', back=.true.)
+                num = number_after(text, k + 8)
+                return
+            end if
+        else
+            ab = largest(text, 'w:abstractNumId="') + 1
+        end if
+        lvls = ""
+        do k = 0, 8
+            if (kind == "bullet") then
+                fmt = "bullet"
+                label = merge(achar(226) // achar(128) // achar(162), "o" // repeat(" ", 2), mod(k, 2) == 0)
+                label = trim(label)
+            else
+                fmt = trim(merge("decimal    ", "lowerLetter", mod(k, 3) == 0))
+                if (mod(k, 3) == 2) fmt = "lowerRoman"
+                label = "%" // itoa(k + 1) // "."
+            end if
+            lvls = lvls // '<w:lvl w:ilvl="' // itoa(k) // '"><w:start w:val="1"/><w:numFmt w:val="' // fmt // &
+                '"/><w:lvlText w:val="' // label // '"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="' // &
+                itoa(720 * (k + 1)) // '" w:hanging="360"/></w:pPr></w:lvl>'
+        end do
+        abs = '<w:abstractNum w:abstractNumId="' // itoa(ab) // '"><w:multiLevelType w:val="hybridMultilevel"/>' // &
+            '<w:name ' // tag // '/>' // lvls // '</w:abstractNum>'
+        ! abstract numbers come before the w:num elements
+        at = index(text, "<w:num ")
+        if (at == 0) at = index(text, "</w:numbering>")
+        if (at == 0) return
+        text = text(1:at - 1) // abs // text(at:)
+        num = largest(text, 'w:numId="') + 1
+        at = index(text, "</w:numbering>", back=.true.)
+        text = text(1:at - 1) // '<w:num w:numId="' // itoa(num) // '"><w:abstractNumId w:val="' // itoa(ab) // &
+            '"/></w:num>' // text(at:)
+    contains
+        integer function largest(t, key) result(v)
+            character(*), intent(in) :: t, key
+            integer :: p, q
+            v = 0
+            p = 1
+            do
+                q = index(t(p:), key)
+                if (q == 0) exit
+                v = max(v, number_after(t, p + q - 1 + len(key) - 1))
+                p = p + q + len(key) - 1
+            end do
+        end function largest
+    end subroutine list_definition
+
+    integer function number_after(t, at) result(v)
+        !! The digits after position `at` (the quote before them).
+        character(*), intent(in) :: t
+        integer, intent(in) :: at
+        integer :: e, ios
+        v = 0
+        e = at + 1
+        do while (e <= len(t))
+            if (t(e:e) < "0" .or. t(e:e) > "9") exit
+            e = e + 1
+        end do
+        if (e > at + 1) read (t(at + 1:e - 1), *, iostat=ios) v
+    end function number_after
+
+    subroutine docx_insert_table(d, para, rows, cols, st)
+        !! A table of `rows` by `cols` empty cells with single borders after
+        !! paragraph `para`, as wide as the section's text; a paragraph
+        !! follows it where nothing would.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: para, rows, cols
+        type(status_t), intent(out) :: st
+        type(xml_doc_t) :: x
+        type(xml_patch_t), allocatable :: patches(:)
+        character(len=:), allocatable :: pre, t, edge
+        integer :: part, pe, width, colw, r, c, nxt
+        character(*), parameter :: EDGES(6) = [character(7) :: "top", "left", "bottom", "right", "insideH", "insideV"]
+        if (para < 1 .or. para > d%n_paras .or. rows < 1 .or. cols < 1) return
+        part = d%paras(para)%part
+        x = d%parts(part)%xml
+        pe = d%paras(para)%node
+        pre = prefix(x, pe)
+        width = 9026
+        if (allocated(d%sections)) then
+            if (size(d%sections) > 0) width = d%sections(size(d%sections))%page_w - &
+                d%sections(size(d%sections))%left - d%sections(size(d%sections))%right
+        end if
+        colw = max(200, width / cols)
+        t = "<" // qualified(pre, "tbl") // "><" // qualified(pre, "tblPr") // "><" // qualified(pre, "tblW") // &
+            " " // qualified(pre, "w") // '="0" ' // qualified(pre, "type") // '="auto"/><' // &
+            qualified(pre, "tblBorders") // ">"
+        do c = 1, size(EDGES)
+            edge = "<" // qualified(pre, trim(EDGES(c))) // " " // qualified(pre, "val") // '="single" ' // &
+                qualified(pre, "sz") // '="4" ' // qualified(pre, "space") // '="0" ' // qualified(pre, "color") // &
+                '="auto"/>'
+            t = t // edge
+        end do
+        t = t // "</" // qualified(pre, "tblBorders") // "></" // qualified(pre, "tblPr") // "><" // &
+            qualified(pre, "tblGrid") // ">"
+        do c = 1, cols
+            t = t // "<" // qualified(pre, "gridCol") // " " // qualified(pre, "w") // '="' // itoa(colw) // '"/>'
+        end do
+        t = t // "</" // qualified(pre, "tblGrid") // ">"
+        do r = 1, rows
+            t = t // "<" // qualified(pre, "tr") // ">"
+            do c = 1, cols
+                t = t // "<" // qualified(pre, "tc") // "><" // qualified(pre, "tcPr") // "><" // &
+                    qualified(pre, "tcW") // " " // qualified(pre, "w") // '="' // itoa(colw) // '" ' // &
+                    qualified(pre, "type") // '="dxa"/></' // qualified(pre, "tcPr") // "><" // qualified(pre, "p") // &
+                    "/></" // qualified(pre, "tc") // ">"
+            end do
+            t = t // "</" // qualified(pre, "tr") // ">"
+        end do
+        t = t // "</" // qualified(pre, "tbl") // ">"
+        nxt = x%nodes(pe)%next
+        do while (nxt > 0)
+            if (x%nodes(nxt)%kind == XML_ELEMENT) exit
+            nxt = x%nodes(nxt)%next
+        end do
+        if (nxt == 0) then
+            t = t // "<" // qualified(pre, "p") // "/>"
+        else if (xml_local(x, nxt) /= "p") then
+            t = t // "<" // qualified(pre, "p") // "/>"
+        end if
+        allocate (patches(0))
+        call push(patches, x%nodes(pe)%close_hi + 1, x%nodes(pe)%close_hi, t)
+        call apply(d, part, patches, st)
+    end subroutine docx_insert_table
+
+    pure function itoa(v) result(s)
+        integer, intent(in) :: v
+        character(len=:), allocatable :: s
+        character(len=16) :: buf
+        write (buf, '(i0)') v
+        s = trim(buf)
+    end function itoa
 
     function with_prop(x, rpr, pre, name, value) result(s)
         !! A w:rPr like rpr (0 for none) with property `name` set, its
