@@ -1,7 +1,7 @@
 module ooxml_package
     !! Open Packaging Conventions (ECMA-376 Part 2): parts in a ZIP archive,
     !! their content types and the relationships between them. Saving copies
-    !! every part that was not replaced byte for byte.
+    !! every part that was not replaced byte for byte and adds new parts.
     use iso_fortran_env, only: int8
     use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, STD_ERR_NOT_FOUND, bytes_to_str, &
         str_to_bytes, read_file, write_file
@@ -57,6 +57,7 @@ module ooxml_package
 
     public :: package_open, package_open_file, package_part, package_has, package_rels
     public :: package_main, package_content_type, package_replace, package_save, resolve_target
+    public :: package_add_rel, package_add_default
 
 contains
 
@@ -88,7 +89,11 @@ contains
     logical function package_has(pkg, name)
         type(package_t), intent(in) :: pkg
         character(*), intent(in) :: name
+        integer :: k
         package_has = pkg%zip%find(strip_slash(name)) > 0
+        do k = 1, pkg%n_changed
+            if (pkg%changed(k) == strip_slash(name)) package_has = .true.
+        end do
     end function package_has
 
     subroutine package_part(pkg, name, text, st)
@@ -318,9 +323,61 @@ contains
                 end if
             end if
         end do
+        ! parts added since opening
+        do j = 1, pkg%n_changed
+            if (pkg%zip%find(trim(pkg%changed(j))) == 0) &
+                call zip_add(w, trim(pkg%changed(j)), pkg%changed_data(j)%bytes)
+        end do
         call zip_finish(w, bytes, pkg%zip%comment)
         call write_file(path, bytes, st)
     end subroutine package_save
+
+    subroutine package_add_rel(pkg, part, rtype, target, id)
+        !! A relationship of `part` of type `rtype` to `target` (relative to
+        !! the part's folder), with a new id.
+        type(package_t), intent(inout) :: pkg
+        character(*), intent(in) :: part, rtype, target
+        character(len=:), allocatable, intent(out) :: id
+        character(len=:), allocatable :: text
+        type(status_t) :: st
+        type(rel_t), allocatable :: rels(:)
+        integer :: n, k, at
+        character(len=12) :: num
+        call package_rels(pkg, part, rels, st)
+        n = size(rels)
+        do
+            n = n + 1
+            write (num, '(i0)') n
+            id = "rId" // trim(num)
+            if (.not. any([(rels(k)%id == id, k = 1, size(rels))])) exit
+        end do
+        call package_part(pkg, rels_name(part), text, st)
+        if (.not. st%ok()) text = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '</Relationships>'
+        at = index(text, "</Relationships>", back=.true.)
+        if (at == 0) return
+        text = text(1:at - 1) // '<Relationship Id="' // id // '" Type="' // rtype // '" Target="' // &
+            target // '"/>' // text(at:)
+        call package_replace(pkg, rels_name(part), text)
+    end subroutine package_add_rel
+
+    subroutine package_add_default(pkg, ext, ctype)
+        !! A Default content type for parts with extension `ext`, unless the
+        !! package has one.
+        type(package_t), intent(inout) :: pkg
+        character(*), intent(in) :: ext, ctype
+        character(len=:), allocatable :: text
+        type(status_t) :: st
+        integer :: at
+        if (len(package_content_type(pkg, "x." // ext)) > 0) return
+        call package_part(pkg, "[Content_Types].xml", text, st)
+        if (.not. st%ok()) return
+        at = index(text, "</Types>", back=.true.)
+        if (at == 0) return
+        text = text(1:at - 1) // '<Default Extension="' // ext // '" ContentType="' // ctype // '"/>' // text(at:)
+        call package_replace(pkg, "[Content_Types].xml", text)
+    end subroutine package_add_default
 
     pure function strip_slash(name) result(s)
         character(*), intent(in) :: name

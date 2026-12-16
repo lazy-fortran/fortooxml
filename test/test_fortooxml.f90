@@ -5,7 +5,7 @@ program test_fortooxml
     !! the properties Word gives them. Where helpy is installed its
     !! `docx read --json` must give the same paragraph texts and styles, and
     !! where LibreOffice is installed it must open the saved package.
-    use iso_fortran_env, only: int8
+    use iso_fortran_env, only: int8, int64
     use fortstd, only: status_t, write_file, read_file, utf8_encode
     use fortooxml
     use ooxml_sample, only: docx_sample
@@ -24,6 +24,7 @@ program test_fortooxml
     call check_edit()
     call check_format()
     call check_track()
+    call check_tables_pictures()
     call check_helpy()
     write (*, '(a, i0, a, i0, a)') "fortooxml: ", checked, " checks, ", failures, " failures"
     if (failures > 0) error stop 1
@@ -667,6 +668,88 @@ contains
             call check(run("cd " // dir // " && soffice --headless --convert-to txt tracked.docx > /dev/null " // &
                 "2>&1 && grep -q 'report.Name' tracked.txt"), "LibreOffice opens the reviewed document")
     end subroutine check_track
+
+    subroutine check_tables_pictures()
+        !! Moving between table cells, a row inserted and deleted, and a
+        !! picture inserted as a new media part that the saved file keeps.
+        type(docx_t) :: d, e
+        type(status_t) :: st
+        integer, allocatable :: body(:)
+        integer :: k, cell, next, rows, j
+        logical :: found
+        character(len=:), allocatable :: png
+        call docx_open(sample(), d, st)
+        cell = 0
+        do k = 1, d%n_paras
+            if (d%paras(k)%part /= 1) cycle
+            if (xml_local(d%parts(1)%xml, d%parts(1)%xml%nodes(d%paras(k)%node)%parent) == "tc") then
+                cell = k
+                exit
+            end if
+        end do
+        call check(cell > 0, "the sample has a table")
+        if (cell == 0) return
+        next = docx_next_cell(d, cell, 1)
+        call check(next > cell .and. docx_next_cell(d, next, -1) == cell, "Tab and Shift+Tab between cells")
+        call check(docx_next_cell(d, cell, -1) == 0, "no cell before the first")
+        rows = count_of(d%parts(1)%xml%text, "<w:tr>") + count_of(d%parts(1)%xml%text, "<w:tr ")
+        call docx_insert_row(d, cell, .true., st)
+        call check(st%ok() .and. count_of(d%parts(1)%xml%text, "<w:tr>") + count_of(d%parts(1)%xml%text, &
+            "<w:tr ") == rows + 1, "a row inserted below")
+        ! the first cell of the next row (three columns)
+        next = docx_next_cell(d, docx_next_cell(d, docx_next_cell(d, cell, 1), 1), 1)
+        call check(next > 0 .and. docx_para_text(d, max(next, 1)) == "", "the new row is empty")
+        call docx_delete_row(d, next, st)
+        call check(st%ok() .and. count_of(d%parts(1)%xml%text, "<w:tr>") + count_of(d%parts(1)%xml%text, &
+            "<w:tr ") == rows, "the row deleted")
+        call package_part(d%pkg, "word/media/image1.png", png, st)
+        body = docx_body_paras(d)
+        k = body(2)
+        call docx_insert_picture(d, edit_place_t(k, d%paras(k)%first_run, 3), str_bytes(png), "png", &
+            914400_int64, 457200_int64, st)
+        found = .false.
+        do j = d%paras(k)%first_run, d%paras(k)%first_run + d%paras(k)%n_runs - 1
+            if (d%runs(j)%kind == RUN_IMAGE) found = d%runs(j)%image == "word/media/picture1.png" .and. &
+                d%runs(j)%cx == 914400 .and. d%runs(j)%cy == 457200
+        end do
+        call check(st%ok() .and. found .and. docx_para_text(d, k) == &
+            "The field is strong and steady, see the report.", "a picture inserted in the text")
+        call docx_save(d, dir // "/picture.docx", st)
+        call docx_open_file(dir // "/picture.docx", e, st)
+        found = .false.
+        do j = 1, e%n_runs
+            if (e%runs(j)%kind == RUN_IMAGE) found = found .or. e%runs(j)%image == "word/media/picture1.png"
+        end do
+        call check(st%ok() .and. found .and. package_has(e%pkg, "word/media/picture1.png") .and. &
+            package_content_type(e%pkg, "word/media/picture1.png") == "image/png", &
+            "the saved package holds the new picture")
+        if (run("command -v soffice > /dev/null")) &
+            call check(run("cd " // dir // " && soffice --headless --convert-to txt picture.docx > /dev/null " // &
+                "2>&1 && grep -q 'The field is strong' picture.txt"), "LibreOffice opens the document with the picture")
+    end subroutine check_tables_pictures
+
+    integer function count_of(s, what) result(n)
+        character(*), intent(in) :: s, what
+        integer :: at, k
+        n = 0
+        k = 1
+        do
+            at = index(s(k:), what)
+            if (at == 0) return
+            n = n + 1
+            k = k + at
+        end do
+    end function count_of
+
+    function str_bytes(s) result(b)
+        character(*), intent(in) :: s
+        integer(int8), allocatable :: b(:)
+        integer :: k
+        allocate (b(len(s)))
+        do k = 1, len(s)
+            b(k) = transfer(s(k:k), b(k))
+        end do
+    end function str_bytes
 
     function item(num, level) result(x)
         integer, intent(in) :: num, level
