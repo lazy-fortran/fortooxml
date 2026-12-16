@@ -292,6 +292,8 @@ contains
             '<w:fldChar w:fldCharType="end"/></w:r></w:p>' // &
             '<w:sectPr><w:type w:val="continuous"/><w:cols w:num="2" w:space="360"/><w:titlePg/>' // &
             '<w:pgNumType w:start="5" w:fmt="lowerRoman"/>' // &
+            '<w:pgBorders w:offsetFrom="text"><w:top w:val="double" w:sz="8" w:space="4"/>' // &
+            '</w:pgBorders>' // &
             '</w:sectPr>' // &
             '</w:body></w:document>'))
         call zip_finish(z, bytes)
@@ -380,6 +382,9 @@ contains
         call check(d%paras(body_para_from_end(d, 1))%n_runs == 2 .and. trim(d%runs(k)%field) == "page" .and. &
             d%runs(k)%text == "3" .and. trim(d%runs(k + 1)%field) == "numpages", &
             "page fields: a stored result and one without")
+        if (size(d%sections) == 2) call check(d%sections(2)%page_border(1)%style == BORDER_DOUBLE .and. &
+            d%sections(2)%page_border(1)%space == 4 .and. d%sections(2)%border_from_text .and. &
+            d%sections(2)%page_border(2)%style == UNSET, "page borders")
         if (size(d%sections) == 2) call check(d%sections(2)%page_start == 5 .and. &
             trim(d%sections(2)%page_format) == "lowerRoman", "page numbering of a section")
         k = d%paras(body_para_from_end(d, 3))%first_run

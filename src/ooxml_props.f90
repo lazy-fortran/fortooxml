@@ -74,7 +74,7 @@ module ooxml_props
     end type pprops_t
 
     public :: merge_r, merge_p, merge_tc, read_rprops, read_pprops, read_tcprops, on_off, twips, &
-        hex_color, border_weight
+        hex_color, border_weight, read_border_of
 
 contains
 
@@ -272,6 +272,13 @@ contains
             c = doc%nodes(c)%next
         end do
     end subroutine read_tabs
+
+    type(border_t) function read_border_of(doc, c) result(b)
+        !! A border element (w:top, w:left, ...) of any border group.
+        type(xml_doc_t), intent(in) :: doc
+        integer, intent(in) :: c
+        b = read_border(doc, c)
+    end function read_border_of
 
     type(border_t) function read_border(doc, c) result(b)
         type(xml_doc_t), intent(in) :: doc
