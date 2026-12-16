@@ -812,8 +812,10 @@ contains
 
     subroutine check_vml_and_breaks()
         !! A paragraph mark deleted as a tracked change, a column break, and a
-        !! VML picture floating at 20 pt from the page's left edge with square
-        !! wrapping on its largest side and 9 pt kept free to its left.
+        !! table floating centred on the margins at 767 twips above the page,
+        !! and a VML picture floating at 20 pt from the page's left edge with
+        !! square wrapping on its largest side and 9 pt kept free to its left,
+        !! and a shape with a gradient from black to white.
         use fortstd, only: str_to_bytes
         use fortzip, only: zip_writer_t, zip_add, zip_finish
         character(*), parameter :: NSW = 'xmlns:w="http://schemas.openxmlformats.org/' // &
@@ -826,7 +828,7 @@ contains
         integer(int8), allocatable :: bytes(:)
         type(docx_t) :: d
         type(status_t) :: st
-        integer :: j, pic, colbr
+        integer :: j, pic, colbr, box
         call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?>' // &
             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' // &
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.' // &
@@ -843,11 +845,23 @@ contains
             '</Relationships>'))
         call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // NSW // &
             '><w:body><w:p><w:pPr><w:rPr><w:del w:id="1" w:author="a"/></w:rPr></w:pPr><w:r><w:t>a' // &
-            '</w:t></w:r></w:p><w:p><w:r><w:t>b</w:t><w:br w:type="column"/><w:t>c</w:t></w:r>' // &
+            '</w:t></w:r></w:p><w:p><w:r><w:t>b</w:t><w:br w:type="column"/><w:t>c</w:t></w:r></w:p>' // &
+            '<w:tbl><w:tblPr><w:tblpPr w:leftFromText="141" w:vertAnchor="page" w:horzAnchor="margin" ' // &
+            'w:tblpXSpec="center" w:tblpY="-767"/></w:tblPr><w:tblGrid><w:gridCol w:w="100"/></w:tblGrid>' // &
+            '<w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p>' // &
             '<w:r><w:pict><v:shape style="position:absolute;margin-left:20pt;margin-top:0;' // &
             'width:100pt;height:50pt;mso-position-horizontal-relative:page;' // &
             'mso-wrap-distance-left:9pt"><v:imagedata r:id="rId1" cropleft="16384f"/><w10:wrap ' // &
-            'type="square" side="largest"/></v:shape></w:pict></w:r></w:p></w:body></w:document>'))
+            'type="square" side="largest"/></v:shape></w:pict></w:r><w:r><w:drawing><wp:anchor ' // &
+            'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' // &
+            'behindDoc="0"><wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset>' // &
+            '</wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionV>' // &
+            '<wp:extent cx="12700" cy="12700"/><wp:wrapNone/><a:graphic xmlns:a="http://schemas.' // &
+            'openxmlformats.org/drawingml/2006/main"><a:graphicData><wps:wsp xmlns:wps="http://schemas.' // &
+            'microsoft.com/office/word/2010/wordprocessingShape"><wps:spPr><a:gradFill><a:gsLst><a:gs ' // &
+            'pos="0"><a:srgbClr val="000000"/></a:gs><a:gs pos="100000"><a:srgbClr val="FFFFFF"/></a:gs>' // &
+            '</a:gsLst></a:gradFill></wps:spPr></wps:wsp></a:graphicData></a:graphic></wp:anchor>' // &
+            '</w:drawing></w:r></w:p></w:body></w:document>'))
         call zip_finish(z, bytes)
         call docx_open(bytes, d, st)
         call check(st%ok(), "a document with VML opens")
@@ -856,11 +870,19 @@ contains
             "a deleted paragraph mark")
         pic = 0
         colbr = 0
+        box = 0
         do j = 1, d%n_runs
+            if (d%runs(j)%kind == RUN_BOX) box = j
             if (d%runs(j)%kind == RUN_IMAGE) pic = j
             if (d%runs(j)%kind == RUN_COLUMN_BREAK) colbr = j
         end do
         call check(colbr > 0, "a column break")
+        call check(box > 0, "a shape")
+        if (box > 0) call check(d%runs(box)%fill == int(z'7F7F7F'), "a gradient as the mean of its ends")
+        call check(d%n_tables == 1, "a floating table")
+        if (d%n_tables == 1) call check(d%tables(1)%floating .and. trim(d%tables(1)%v_anchor) == "page" .and. &
+            trim(d%tables(1)%h_anchor) == "margin" .and. trim(d%tables(1)%x_spec) == "center" .and. &
+            d%tables(1)%y == -767 .and. d%tables(1)%from_text(1) == 141, "a floating table's place")
         call check(pic > 0, "a VML picture")
         if (pic == 0) return
         associate (r => d%runs(pic))
