@@ -19,6 +19,7 @@ program test_fortooxml
     call check_xml()
     call check_package()
     call check_document()
+    call check_table_style()
     call check_helpy()
     write (*, '(a, i0, a, i0, a)') "fortooxml: ", checked, " checks, ", failures, " failures"
     if (failures > 0) error stop 1
@@ -154,7 +155,7 @@ contains
         if (tb > 0) then
             associate (t => d%tables(tb))
                 call check(size(t%grid) == 3 .and. size(t%rows) == 2, "table grid and rows")
-                call check(t%borders, "table borders from the Table Grid style")
+                call check(t%rows(1)%cells(1)%tc%edge(1)%style == 1 .and. t%rows(2)%cells(2)%tc%edge(2)%style == 1, "table borders from the Table Grid style")
                 call check(t%rows(1)%header .and. t%rows(1)%cells(1)%fill == int(z'D9E2F3'), &
                     "header row and cell shading")
                 call check(t%rows(2)%cells(1)%span == 2, "merged cell spans two columns")
@@ -186,6 +187,81 @@ contains
         call check(d%runs(d%paras(h1)%first_run)%node > 0 .and. d%paras(h1)%node > 0, &
             "runs and paragraphs keep their XML elements as anchors")
     end subroutine check_document
+
+    subroutine check_table_style()
+        !! A table as pandoc writes it: style "Table" draws only the line under
+        !! the first row (a conditional format), 100 % width, a grid narrower
+        !! than the text, no page size, no compatibility mode.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSW = 'xmlns:w="http://schemas.openxmlformats.org/' // &
+            'wordprocessingml/2006/main"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/' // &
+            'relationships/'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(docx_t) :: d
+        type(status_t) :: st
+        character(len=:), allocatable :: row
+        integer :: k, tb
+        row = '<w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc>' // &
+            '<w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr>'
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' // &
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.' // &
+            'relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' // &
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.' // &
+            'openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '<Relationship Id="rId1" Type="' // RELS // 'officeDocument" Target="word/document.xml"/>' // &
+            '</Relationships>'))
+        call zip_add(z, "word/_rels/document.xml.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '<Relationship Id="rId1" Type="' // RELS // 'styles" Target="styles.xml"/>' // &
+            '</Relationships>'))
+        call zip_add(z, "word/styles.xml", str_to_bytes('<?xml version="1.0"?><w:styles ' // NSW // '>' // &
+            '<w:style w:type="table" w:default="1" w:styleId="Table"><w:name w:val="Table"/>' // &
+            '<w:tblPr><w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" ' // &
+            'w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblStylePr w:type="firstRow"><w:rPr><w:b/>' // &
+            '</w:rPr><w:tcPr><w:tcBorders><w:bottom w:val="single"/></w:tcBorders><w:vAlign ' // &
+            'w:val="bottom"/></w:tcPr></w:tblStylePr></w:style></w:styles>'))
+        call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // &
+            NSW // '><w:body><w:tbl><w:tblPr><w:tblStyle w:val="Table"/><w:tblW w:type="pct" ' // &
+            'w:w="5000"/><w:tblLayout w:type="fixed"/><w:tblLook w:firstRow="1" w:val="0000"/>' // &
+            '</w:tblPr><w:tblGrid><w:gridCol w:w="1980"/><w:gridCol w:w="1980"/></w:tblGrid>' // &
+            row // row // row // '</w:tbl><w:sectPr/></w:body></w:document>'))
+        call zip_finish(z, bytes)
+        call docx_open(bytes, d, st)
+        call check(st%ok(), "pandoc table opens")
+        if (.not. st%ok()) return
+        tb = 0
+        do k = 1, size(d%body)
+            if (d%blocks(d%body(k))%kind == BLOCK_TABLE) tb = d%blocks(d%body(k))%index
+        end do
+        call check(tb > 0, "pandoc table is a body block")
+        if (tb == 0) return
+        associate (t => d%tables(tb))
+            call check(t%width_type == WIDTH_PCT .and. t%width == 5000 .and. t%fixed, &
+                "preferred width 100 % and fixed layout")
+            call check(t%rows(1)%cells(2)%tc%edge(EDGE_BOTTOM)%style == BORDER_SINGLE .and. &
+                t%rows(1)%cells(2)%tc%edge(EDGE_BOTTOM)%size == 4, "first row's line from the style")
+            call check(t%rows(1)%cells(1)%tc%edge(EDGE_TOP)%style == UNSET .and. &
+                t%rows(2)%cells(1)%tc%edge(EDGE_BOTTOM)%style == UNSET, "no other lines")
+            call check(t%rows(1)%cells(1)%tc%valign == CELL_BOTTOM .and. &
+                t%rows(2)%cells(1)%tc%valign == CELL_TOP, "vertical alignment of the first row only")
+            call check(t%rows(1)%cells(1)%tc%margin(EDGE_LEFT) == 108 .and. &
+                t%rows(1)%cells(1)%tc%margin(EDGE_TOP) == 0, "cell margins")
+            call check(t%rows(2)%cells(2)%col == 2, "grid column of a cell")
+            k = d%blocks(t%rows(1)%cells(1)%blocks(1))%index
+            call check(d%runs(d%paras(k)%first_run)%rp%bold == 1, "first row bold from the style")
+            k = d%blocks(t%rows(2)%cells(1)%blocks(1))%index
+            call check(d%runs(d%paras(k)%first_run)%rp%bold /= 1, "other rows not bold")
+        end associate
+        call check(d%sections(1)%page_w == 12240 .and. d%sections(1)%page_h == 15840, &
+            "Letter without a page size")
+        call check(d%compat == 12, "compatibility mode before Word 2013 without settings")
+    end subroutine check_table_style
 
     subroutine check_helpy()
         !! helpy's paragraph texts and styles of the body, from its JSON output.

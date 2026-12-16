@@ -12,6 +12,26 @@ module ooxml_props
     integer, parameter, public :: ALIGN_LEFT = 0, ALIGN_CENTER = 1, ALIGN_RIGHT = 2, ALIGN_BOTH = 3
     integer, parameter, public :: LINE_AUTO = 0, LINE_EXACT = 1, LINE_AT_LEAST = 2
     integer, parameter, public :: VALIGN_BASE = 0, VALIGN_SUPER = 1, VALIGN_SUB = 2
+    integer, parameter, public :: BORDER_NONE = 0, BORDER_SINGLE = 1, BORDER_DOUBLE = 2, &
+        BORDER_DOTTED = 3, BORDER_DASHED = 4
+    integer, parameter, public :: EDGE_TOP = 1, EDGE_LEFT = 2, EDGE_BOTTOM = 3, EDGE_RIGHT = 4, &
+        EDGE_INSIDE_H = 5, EDGE_INSIDE_V = 6
+    integer, parameter, public :: CELL_TOP = 0, CELL_CENTER = 1, CELL_BOTTOM = 2
+
+    type, public :: border_t
+        integer :: style = UNSET        ! BORDER_*
+        integer :: size = 4             ! eighths of a point
+        integer :: color = -1           ! 0xRRGGBB, -1 automatic
+    end type border_t
+
+    type, public :: tcprops_t
+        !! Cell properties, also the table-wide ones of `w:tblPr` (borders of
+        !! the table's outer edges and inside lines, default cell margins).
+        type(border_t) :: edge(6)
+        integer :: fill = UNSET             ! 0xRRGGBB, -1 none
+        integer :: valign = UNSET           ! CELL_*
+        integer :: margin(4) = UNSET        ! twips, in EDGE_TOP..EDGE_RIGHT order
+    end type tcprops_t
 
     type, public :: rprops_t
         integer :: bold = UNSET, italic = UNSET, underline = UNSET, strike = UNSET
@@ -37,7 +57,8 @@ module ooxml_props
         character(len=64) :: style = ""
     end type pprops_t
 
-    public :: merge_r, merge_p, read_rprops, read_pprops, on_off, twips, hex_color
+    public :: merge_r, merge_p, merge_tc, read_rprops, read_pprops, read_tcprops, on_off, twips, &
+        hex_color, border_weight
 
 contains
 
@@ -91,6 +112,95 @@ contains
         p%ilvl = pick(base%ilvl, over%ilvl)
         p%style = merge(base%style, over%style, len_trim(over%style) == 0)
     end function merge_p
+
+    elemental type(border_t) function merge_border(base, over) result(b)
+        type(border_t), intent(in) :: base, over
+        b = merge(base, over, over%style == UNSET)
+    end function merge_border
+
+    type(tcprops_t) function merge_tc(base, over) result(t)
+        type(tcprops_t), intent(in) :: base, over
+        t%edge = merge_border(base%edge, over%edge)
+        t%fill = pick(base%fill, over%fill)
+        t%valign = pick(base%valign, over%valign)
+        t%margin = pick(base%margin, over%margin)
+    end function merge_tc
+
+    integer function border_weight(b) result(v)
+        !! Word's order of conflicting borders: wider first, then double before single.
+        type(border_t), intent(in) :: b
+        v = 0
+        if (b%style == UNSET .or. b%style == BORDER_NONE) return
+        v = 8 * b%size
+        if (b%style == BORDER_DOUBLE) v = v * 3 + 1
+    end function border_weight
+
+    type(tcprops_t) function read_tcprops(doc, node, w, borders, margins) result(t)
+        !! Borders, shading, vertical alignment and margins of a `w:tcPr`
+        !! (borders "tcBorders", margins "tcMar") or `w:tblPr` ("tblBorders",
+        !! "tblCellMar") element.
+        type(xml_doc_t), intent(in) :: doc
+        integer, intent(in) :: node, w
+        character(*), intent(in) :: borders, margins
+        character(*), parameter :: SIDES(6) = [character(8) :: "top", "left", "bottom", "right", &
+            "insideH", "insideV"]
+        character(*), parameter :: LOGICAL_SIDES(6) = [character(8) :: "", "start", "", "end", "", ""]
+        integer :: c, b, k
+        character(len=:), allocatable :: v
+        if (node == 0) return
+        b = xml_child(doc, node, w, borders)
+        if (b > 0) then
+            do k = 1, 6
+                c = xml_child(doc, b, w, trim(SIDES(k)))
+                if (c == 0 .and. len_trim(LOGICAL_SIDES(k)) > 0) &
+                    c = xml_child(doc, b, w, trim(LOGICAL_SIDES(k)))
+                if (c > 0) t%edge(k) = read_border(doc, c)
+            end do
+        end if
+        c = xml_child(doc, node, w, "shd")
+        if (c > 0) then
+            t%fill = hex_color(xml_attr(doc, c, "fill"))
+            if (xml_attr(doc, c, "val") == "solid") t%fill = max(0, hex_color(xml_attr(doc, c, "color")))
+        end if
+        c = xml_child(doc, node, w, "vAlign")
+        if (c > 0) then
+            v = xml_attr(doc, c, "val")
+            t%valign = merge(CELL_CENTER, merge(CELL_BOTTOM, CELL_TOP, v == "bottom"), v == "center")
+        end if
+        b = xml_child(doc, node, w, margins)
+        if (b > 0) then
+            do k = 1, 4
+                c = xml_child(doc, b, w, trim(SIDES(k)))
+                if (c == 0 .and. len_trim(LOGICAL_SIDES(k)) > 0) &
+                    c = xml_child(doc, b, w, trim(LOGICAL_SIDES(k)))
+                if (c > 0) then
+                    if (xml_attr(doc, c, "type", "dxa") == "dxa") t%margin(k) = max(0, twips(doc, c, "w"))
+                end if
+            end do
+        end if
+    end function read_tcprops
+
+    type(border_t) function read_border(doc, c) result(b)
+        type(xml_doc_t), intent(in) :: doc
+        integer, intent(in) :: c
+        integer :: v
+        select case (xml_attr(doc, c, "val", "nil"))
+        case ("nil", "none")
+            b%style = BORDER_NONE
+        case ("double", "triple", "thinThickSmallGap", "thickThinSmallGap", "thinThickMediumGap", &
+            "thickThinMediumGap", "thinThickLargeGap", "thickThinLargeGap")
+            b%style = BORDER_DOUBLE
+        case ("dotted")
+            b%style = BORDER_DOTTED
+        case ("dashed", "dashSmallGap", "dotDash", "dotDotDash")
+            b%style = BORDER_DASHED
+        case default
+            b%style = BORDER_SINGLE
+        end select
+        v = twips(doc, c, "sz")
+        if (v /= UNSET) b%size = max(2, min(96, v))
+        b%color = hex_color(xml_attr(doc, c, "color"))
+    end function read_border
 
     integer function on_off(doc, node) result(v)
         !! A toggle element: absent UNSET, present 1 unless val is false/0/off.

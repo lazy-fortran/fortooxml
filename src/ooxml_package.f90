@@ -15,6 +15,8 @@ module ooxml_package
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
     character(*), parameter, public :: REL_STYLES = &
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
+    character(*), parameter, public :: REL_SETTINGS = &
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings"
     character(*), parameter, public :: REL_NUMBERING = &
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering"
     character(*), parameter, public :: REL_THEME = &
