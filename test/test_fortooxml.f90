@@ -251,6 +251,20 @@ contains
             '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData>' // &
             '<a:blip r:embed="rIdX" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/' // &
             'relationships"/></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>' // &
+            '<w:p><w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/' // &
+            '2006/wordprocessingDrawing"><wp:positionH relativeFrom="margin"><wp:posOffset>127000' // &
+            '</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0' // &
+            '</wp:posOffset></wp:positionV><wp:extent cx="1270000" cy="635000"/><wp:wrapSquare/>' // &
+            '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData>' // &
+            '<wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">' // &
+            '<wps:spPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill><a:ln w="12700">' // &
+            '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></wps:spPr><wps:txbx>' // &
+            '<w:txbxContent><w:p><w:r><w:t>boxed</w:t></w:r></w:p></w:txbxContent></wps:txbx>' // &
+            '<wps:bodyPr lIns="0"/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>' // &
+            '<w:r><w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" style="position:absolute;' // &
+            'margin-left:10pt;margin-top:1in;width:2cm;height:20pt" fillcolor="#00ff00"><v:textbox>' // &
+            '<w:txbxContent><w:p><w:r><w:t>vml</w:t></w:r></w:p></w:txbxContent></v:textbox></v:rect>' // &
+            '</w:pict></w:r><w:r><w:t>after</w:t></w:r></w:p>' // &
             '<w:p><w:fldSimple w:instr=" PAGE "><w:r><w:t>3</w:t></w:r></w:fldSimple><w:r><w:fldChar ' // &
             'w:fldCharType="begin"/></w:r><w:r><w:instrText> NUMPAGES </w:instrText></w:r><w:r>' // &
             '<w:fldChar w:fldCharType="end"/></w:r></w:p>' // &
@@ -298,7 +312,7 @@ contains
             call check(trim(d%sections(1)%start) == "nextPage" .and. d%sections(1)%columns == 1, &
                 "first section on a new page, one column")
         end if
-        k = d%n_paras - 2
+        k = body_para_from_end(d, 4)
         call check(d%paras(k)%mark%size == 40 .and. d%paras(k)%n_runs == 0, &
             "an empty paragraph's mark keeps its own size")
         call check(d%paras(k)%pp%border(1)%style == BORDER_SINGLE .and. d%paras(k)%pp%border(1)%size == 8 &
@@ -312,18 +326,49 @@ contains
         call check(docx_font_alternative(d, "Times Roman") == "Times New Roman" .and. &
             docx_font_alternative(d, "Helv") == "Arial" .and. docx_font_alternative(d, "Other") == "", &
             "font alternatives from the font table")
+        k = body_para_from_end(d, 2)
+        call check(d%paras(k)%n_runs == 3 .and. d%runs(d%paras(k)%first_run)%kind == RUN_BOX .and. &
+            d%runs(d%paras(k)%first_run + 2)%text == "after", "boxes keep their paragraph's runs together")
+        associate (box => d%runs(d%paras(k)%first_run), vml => d%runs(d%paras(k)%first_run + 1))
+            call check(box%floating .and. box%fill == int(z'4472C4') .and. box%line == int(z'FF0000') &
+                .and. box%line_w == 12700 .and. box%insets(1) == 0 .and. trim(box%wrap) == "square" &
+                .and. box%cx == 1270000, "a DrawingML text box: theme fill, outline, insets, wrapping")
+            call check(size(box%blocks) == 1, "the text box's paragraph")
+            if (size(box%blocks) == 1) call check(docx_para_text(d, d%blocks(box%blocks(1))%index) == &
+                "boxed" .and. d%paras(d%blocks(box%blocks(1))%index)%in_box, "text box paragraph text")
+            call check(vml%kind == RUN_BOX .and. vml%floating .and. vml%fill == int(z'00FF00') .and. &
+                vml%h_off == 127000 .and. vml%v_off == 914400 .and. abs(vml%cx - 720000) < 20, &
+                "a VML text box: position, size and fill")
+        end associate
         k = d%paras(d%n_paras)%first_run
         call check(d%paras(d%n_paras)%n_runs == 2 .and. trim(d%runs(k)%field) == "page" .and. &
             d%runs(k)%text == "3" .and. trim(d%runs(k + 1)%field) == "numpages", &
             "page fields: a stored result and one without")
         if (size(d%sections) == 2) call check(d%sections(2)%page_start == 5 .and. &
             trim(d%sections(2)%page_format) == "lowerRoman", "page numbering of a section")
-        k = d%paras(d%n_paras - 1)%first_run
+        k = d%paras(body_para_from_end(d, 3))%first_run
         call check(d%runs(k)%floating .and. trim(d%runs(k)%h_rel) == "page" .and. &
             trim(d%runs(k)%h_align) == "right" .and. trim(d%runs(k)%v_rel) == "paragraph" .and. &
             d%runs(k)%v_off == 12700 .and. trim(d%runs(k)%wrap) == "topAndBottom" .and. d%runs(k)%behind, &
             "anchored picture: position, wrapping and stacking")
     end subroutine check_table_style
+
+    integer function body_para_from_end(d, nth) result(k)
+        !! The nth paragraph of the body counted from its end.
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: nth
+        integer :: j, n
+        k = 0
+        n = 0
+        do j = size(d%body), 1, -1
+            if (d%blocks(d%body(j))%kind /= BLOCK_PARA) cycle
+            n = n + 1
+            if (n == nth) then
+                k = d%blocks(d%body(j))%index
+                return
+            end if
+        end do
+    end function body_para_from_end
 
     subroutine check_helpy()
         !! helpy's paragraph texts and styles of the body, from its JSON output.

@@ -23,7 +23,7 @@ module ooxml_docx
     character(*), parameter :: NS_MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 
     integer, parameter, public :: RUN_TEXT = 1, RUN_TAB = 2, RUN_BREAK = 3, RUN_PAGE_BREAK = 4, &
-        RUN_IMAGE = 5
+        RUN_IMAGE = 5, RUN_BOX = 6
     integer, parameter, public :: BLOCK_PARA = 1, BLOCK_TABLE = 2
     integer, parameter, public :: VMERGE_NONE = 0, VMERGE_RESTART = 1, VMERGE_CONTINUE = 2
 
@@ -49,6 +49,14 @@ module ooxml_docx
         ! The result of a field that layout computes: "page", "numpages",
         ! "sectionpages", else "".
         character(len=12) :: field = ""
+        ! RUN_BOX, a shape or text box: fill and outline colour (0xRRGGBB, -1
+        ! none), outline width in EMU, text insets in EMU (left, top, right,
+        ! bottom), and the blocks of its text box; `box_node` and `box_part`
+        ! hold the text box's element until its paragraphs are read
+        integer :: fill = -1, line = -1
+        integer(int64) :: line_w = 0, insets(4) = [91440_int64, 45720_int64, 91440_int64, 45720_int64]
+        integer, allocatable :: blocks(:)
+        integer :: box_node = 0, box_part = 0
     end type run_t
 
     type, public :: para_t
@@ -59,6 +67,7 @@ module ooxml_docx
         character(len=:), allocatable :: label  ! list number or bullet
         type(rprops_t) :: label_rp
         integer :: label_indent = 0     ! twips from the left indent to the text
+        logical :: in_box = .false.     ! in a text box, not the document's main text
     end type para_t
 
     integer, parameter, public :: WIDTH_AUTO = 0, WIDTH_TWIPS = 1, WIDTH_PCT = 2
@@ -187,6 +196,10 @@ module ooxml_docx
         type(abstract_t), allocatable :: abstracts(:)
         type(num_t), allocatable :: nums(:)
         character(len=64) :: major_font = "", minor_font = ""
+        ! theme colours dk1, lt1, dk2, lt2, accent1..6, hlink, folHlink (0xRRGGBB)
+        integer :: theme_colors(12) = [0, int(z'FFFFFF'), int(z'44546A'), int(z'E7E6E6'), &
+            int(z'4472C4'), int(z'ED7D31'), int(z'A5A5A5'), int(z'FFC000'), int(z'5B9BD5'), &
+            int(z'70AD47'), int(z'0563C1'), int(z'954F72')]
         ! The font table: names with their alternative name and family class
         ! ("roman", "swiss", "modern", "script", "decorative", "auto").
         character(len=64), allocatable :: font_names(:), font_alts(:), font_classes(:)
@@ -325,6 +338,9 @@ contains
         if (.not. st%ok()) return
         do k = 1, x%n
             if (x%nodes(k)%kind /= XML_ELEMENT) cycle
+            if (x%nodes(k)%parent > 0) then
+                if (xml_local(x, x%nodes(k)%parent) == "clrScheme") call theme_color(k)
+            end if
             if (xml_local(x, k) /= "latin") cycle
             if (x%nodes(k)%parent == 0) cycle
             select case (xml_local(x, x%nodes(k)%parent))
@@ -334,6 +350,23 @@ contains
                 d%minor_font = xml_attr(x, k, "typeface")
             end select
         end do
+    contains
+        subroutine theme_color(e)
+            integer, intent(in) :: e
+            character(*), parameter :: NAMES(12) = [character(8) :: "dk1", "lt1", "dk2", "lt2", &
+                "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"]
+            integer :: j, c
+            j = findloc(NAMES, xml_local(x, e), 1)
+            if (j == 0) return
+            c = x%nodes(e)%first
+            do while (c > 0)
+                if (x%nodes(c)%kind == XML_ELEMENT) then
+                    if (xml_local(x, c) == "srgbClr") d%theme_colors(j) = hex_color(xml_attr(x, c, "val"))
+                    if (xml_local(x, c) == "sysClr") d%theme_colors(j) = hex_color(xml_attr(x, c, "lastClr"))
+                end if
+                c = x%nodes(c)%next
+            end do
+        end subroutine theme_color
     end subroutine load_theme
 
     subroutine load_font_table(d)
@@ -924,7 +957,7 @@ contains
 
     ! --- paragraphs and runs ------------------------------------------------
 
-    subroutine parse_paragraph(d, part, p, list, base_rp, base_pp)
+    recursive subroutine parse_paragraph(d, part, p, list, base_rp, base_pp)
         type(docx_t), intent(inout) :: d
         integer, intent(in) :: part, p
         integer, allocatable, intent(inout) :: list(:)
@@ -976,8 +1009,28 @@ contains
         call parse_inline(d, part, p, srp, link, field_depth, field_hidden)
         d%paras(k)%n_runs = d%n_runs - d%paras(k)%first_run + 1
         call add_block(d, BLOCK_PARA, k, list)
+        call read_boxes(d, d%paras(k)%first_run, d%n_runs)
         if (sect > 0 .and. part == 1) call add_section(d, part, sect)
     end subroutine parse_paragraph
+
+    recursive subroutine read_boxes(d, first, last)
+        !! The paragraphs of the text boxes among runs first..last, read after
+        !! their paragraph so that its runs stay together.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: first, last
+        integer :: j, before
+        integer, allocatable :: blocks(:)
+        do j = first, last
+            if (d%runs(j)%kind /= RUN_BOX .or. d%runs(j)%box_node == 0) cycle
+            allocate (blocks(0))
+            before = d%n_paras
+            call parse_blocks(d, d%runs(j)%box_part, d%runs(j)%box_node, blocks, rprops_t(), &
+                pprops_t())
+            d%paras(before + 1:d%n_paras)%in_box = .true.
+            call move_alloc(blocks, d%runs(j)%blocks)
+            d%runs(j)%box_node = 0
+        end do
+    end subroutine read_boxes
 
     integer function heading_level(d, pp) result(level)
         !! Outline level from the properties, else from a "heading N" style.
@@ -1136,6 +1189,9 @@ contains
                                 call parse_drawing(d, part, e, rp, r, link)
                             end if
                         end if
+                    else if (xml_is(x, c, d%w, "pict") .or. xml_is(x, c, d%w, "object")) then
+                        call flush()
+                        call parse_pict(d, part, c, rp, r, link)
                     end if
                 end associate
             end if
@@ -1163,6 +1219,28 @@ contains
             rp%font = d%minor_font
         end if
     end subroutine resolve_font
+
+    subroutine parse_pict(d, part, pict, rp, r, link)
+        !! VML shapes of a w:pict: those with a text box or a fill become boxes.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: part, pict, r
+        type(rprops_t), intent(in) :: rp
+        character(*), intent(in) :: link
+        integer :: k
+        character(len=:), allocatable :: name
+        associate (x => d%parts(part)%xml)
+            k = x%nodes(pict)%first
+            do while (k > 0)
+                if (x%nodes(k)%kind == XML_ELEMENT) then
+                    name = xml_local(x, k)
+                    if (name == "shape" .or. name == "rect" .or. name == "roundrect") then
+                        if (first_named(x, k, "txbxContent") > 0) call vml_box(d, part, k, rp, r, link)
+                    end if
+                end if
+                k = x%nodes(k)%next
+            end do
+        end associate
+    end subroutine parse_pict
 
     subroutine parse_drawing(d, part, drawing, rp, r, link)
         !! An inline or anchored picture: its extent and the image part of its blip.
@@ -1198,7 +1276,10 @@ contains
                 end if
                 if (k > holder .and. .not. inside(x, k, holder)) exit
             end do
-            if (blip == 0) return
+            if (blip == 0) then
+                call shape_box(d, part, holder, ext, rp, r, link)
+                return
+            end if
             target = rel_target(d, part, xml_attr(x, blip, "embed"))
             call add_run(d, RUN_IMAGE, "", rp, part, r, link)
             d%runs(d%n_runs)%image = target
@@ -1210,6 +1291,223 @@ contains
             end if
         end associate
     end subroutine parse_drawing
+
+    subroutine shape_box(d, part, holder, ext, rp, r, link)
+        !! A DrawingML shape (wps:wsp) as a box run: its extent, position,
+        !! fill, outline, insets and text box.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: part, holder, ext, r
+        type(rprops_t), intent(in) :: rp
+        character(*), intent(in) :: link
+        integer :: k, wsp, sppr, txbx, body, e
+        associate (x => d%parts(part)%xml)
+            wsp = 0
+            do k = holder, x%n
+                if (k > holder .and. .not. inside(x, k, holder)) exit
+                if (x%nodes(k)%kind /= XML_ELEMENT) cycle
+                if (xml_local(x, k) == "wsp") then
+                    wsp = k
+                    exit
+                end if
+            end do
+            if (wsp == 0) return
+            call add_run(d, RUN_BOX, "", rp, part, r, link)
+            associate (run => d%runs(d%n_runs))
+                run%floating = xml_local(x, holder) == "anchor"
+                if (run%floating) call read_anchor(x, holder, run)
+                if (ext > 0) then
+                    run%cx = big_attr(x, ext, "cx")
+                    run%cy = big_attr(x, ext, "cy")
+                end if
+                sppr = first_named(x, wsp, "spPr")
+                run%fill = -1
+                run%line = -1
+                if (sppr > 0) then
+                    e = direct_named(x, sppr, "solidFill")
+                    if (e > 0) run%fill = color_of(d, x, e)
+                    e = direct_named(x, sppr, "ln")
+                    if (e > 0) then
+                        if (direct_named(x, e, "noFill") == 0) then
+                            run%line_w = big_attr(x, e, "w")
+                            if (run%line_w == 0) run%line_w = 9525
+                            k = direct_named(x, e, "solidFill")
+                            run%line = 0
+                            if (k > 0) run%line = color_of(d, x, k)
+                        end if
+                    end if
+                end if
+                body = first_named(x, wsp, "bodyPr")
+                if (body > 0) then
+                    if (xml_has_attr(x, body, "lIns")) run%insets(1) = big_attr(x, body, "lIns")
+                    if (xml_has_attr(x, body, "tIns")) run%insets(2) = big_attr(x, body, "tIns")
+                    if (xml_has_attr(x, body, "rIns")) run%insets(3) = big_attr(x, body, "rIns")
+                    if (xml_has_attr(x, body, "bIns")) run%insets(4) = big_attr(x, body, "bIns")
+                end if
+                txbx = first_named(x, wsp, "txbxContent")
+                if (txbx > 0) then
+                    run%box_node = txbx
+                    run%box_part = part
+                end if
+            end associate
+        end associate
+    end subroutine shape_box
+
+    subroutine vml_box(d, part, shape, rp, r, link)
+        !! A VML shape (v:shape, v:rect, v:roundrect) with a text box: the
+        !! absolute position and size of its style, fill and outline colours.
+        type(docx_t), intent(inout) :: d
+        integer, intent(in) :: part, shape, r
+        type(rprops_t), intent(in) :: rp
+        character(*), intent(in) :: link
+        character(len=:), allocatable :: style
+        integer :: txbx
+        associate (x => d%parts(part)%xml)
+            style = xml_attr(x, shape, "style")
+            call add_run(d, RUN_BOX, "", rp, part, r, link)
+            associate (run => d%runs(d%n_runs))
+                run%cx = nint(12700.0 * css_points(style, "width"), int64)
+                run%cy = nint(12700.0 * css_points(style, "height"), int64)
+                run%floating = index(style, "position:absolute") > 0
+                run%h_off = nint(12700.0 * css_points(style, "margin-left"), int64)
+                run%v_off = nint(12700.0 * css_points(style, "margin-top"), int64)
+                run%h_rel = css_value(style, "mso-position-horizontal-relative", "column")
+                run%v_rel = css_value(style, "mso-position-vertical-relative", "paragraph")
+                run%h_align = css_value(style, "mso-position-horizontal", "")
+                run%v_align = css_value(style, "mso-position-vertical", "")
+                if (trim(run%h_align) == "absolute") run%h_align = ""
+                if (trim(run%v_align) == "absolute") run%v_align = ""
+                run%wrap = "none"
+                run%fill = -1
+                if (xml_attr(x, shape, "filled", "t") /= "f" .and. xml_attr(x, shape, "filled", "t") /= "false") &
+                    run%fill = vml_color(xml_attr(x, shape, "fillcolor", "#ffffff"))
+                run%line = -1
+                if (xml_attr(x, shape, "stroked", "t") /= "f" .and. xml_attr(x, shape, "stroked", "t") /= "false") then
+                    run%line = vml_color(xml_attr(x, shape, "strokecolor", "#000000"))
+                    run%line_w = 9525
+                end if
+                txbx = first_named(x, shape, "txbxContent")
+                if (txbx > 0) then
+                    run%box_node = txbx
+                    run%box_part = part
+                end if
+            end associate
+        end associate
+    end subroutine vml_box
+
+    integer function color_of(d, x, fill) result(c)
+        !! The colour of a solidFill: srgbClr, or a scheme colour of the theme.
+        type(docx_t), intent(in) :: d
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: fill
+        character(*), parameter :: NAMES(16) = [character(8) :: "dk1", "lt1", "dk2", "lt2", &
+            "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink", &
+            "tx1", "bg1", "tx2", "bg2"]
+        integer :: e, j
+        c = -1
+        e = direct_named(x, fill, "srgbClr")
+        if (e > 0) then
+            c = hex_color(xml_attr(x, e, "val"))
+            return
+        end if
+        e = direct_named(x, fill, "schemeClr")
+        if (e > 0) then
+            j = findloc(NAMES, xml_attr(x, e, "val"), 1)
+            if (j > 12) j = j - 12
+            if (j > 0) c = d%theme_colors(j)
+        end if
+    end function color_of
+
+    integer function vml_color(v) result(c)
+        character(*), intent(in) :: v
+        character(len=:), allocatable :: t
+        t = adjustl(v)
+        c = -1
+        if (len(t) >= 7) then
+            if (t(1:1) == "#") c = hex_color(t(2:7))
+        else if (len(t) == 4) then
+            if (t(1:1) == "#") c = hex_color(t(2:2) // t(2:2) // t(3:3) // t(3:3) // t(4:4) // t(4:4))
+        end if
+        if (t == "white") c = int(z'FFFFFF')
+        if (t == "black") c = 0
+    end function vml_color
+
+    function css_value(style, key, default) result(v)
+        !! The value of `key` in a CSS style string, or `default`.
+        character(*), intent(in) :: style, key, default
+        character(len=:), allocatable :: v
+        integer :: k, e
+        v = default
+        k = index(";" // style, ";" // key // ":")
+        if (k == 0) return
+        k = k + len(key) + 1
+        e = index(style(k:), ";")
+        if (e == 0) then
+            v = trim(style(k:))
+        else
+            v = trim(style(k:k + e - 2))
+        end if
+    end function css_value
+
+    real function css_points(style, key) result(pt)
+        !! A CSS length in points (pt, in, cm, mm, px; plain numbers as pt).
+        character(*), intent(in) :: style, key
+        character(len=:), allocatable :: v
+        real :: num
+        integer :: ios, n
+        pt = 0.0
+        v = css_value(style, key, "")
+        n = len(v)
+        if (n == 0) return
+        if (n > 2) then
+            read (v(:n - 2), *, iostat=ios) num
+            if (ios == 0) then
+                select case (v(n - 1:n))
+                case ("pt")
+                    pt = num
+                case ("in")
+                    pt = 72.0 * num
+                case ("cm")
+                    pt = 72.0 * num / 2.54
+                case ("mm")
+                    pt = 72.0 * num / 25.4
+                case ("px")
+                    pt = 0.75 * num
+                case default
+                    ios = 1
+                end select
+                if (ios == 0) return
+            end if
+        end if
+        read (v, *, iostat=ios) num
+        if (ios == 0) pt = num
+    end function css_points
+
+    integer function first_named(x, top, name) result(k)
+        !! The first element named `name` below `top`.
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: top
+        character(*), intent(in) :: name
+        do k = top + 1, x%n
+            if (.not. inside(x, k, top)) exit
+            if (x%nodes(k)%kind /= XML_ELEMENT) cycle
+            if (xml_local(x, k) == name) return
+        end do
+        k = 0
+    end function first_named
+
+    integer function direct_named(x, parent, name) result(k)
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: parent
+        character(*), intent(in) :: name
+        k = x%nodes(parent)%first
+        do while (k > 0)
+            if (x%nodes(k)%kind == XML_ELEMENT) then
+                if (xml_local(x, k) == name) return
+            end if
+            k = x%nodes(k)%next
+        end do
+        k = 0
+    end function direct_named
 
     subroutine read_anchor(x, anchor, run)
         !! Position, wrapping and stacking of a `wp:anchor` element.
