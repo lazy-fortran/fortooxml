@@ -1172,7 +1172,9 @@ contains
     end function run_length
 
     type(edit_place_t) function normal(d, at) result(p)
-        !! Run 0 of a paragraph with runs as the start of its first run.
+        !! Run 0 of a paragraph with runs as the start of its first run, and
+        !! an offset inside a UTF-8 sequence moved back to the character's
+        !! start, so that no edit splits a character.
         type(docx_t), intent(in) :: d
         type(edit_place_t), intent(in) :: at
         p = at
@@ -1181,6 +1183,13 @@ contains
             p%run = d%paras(p%para)%first_run
             p%offset = 0
         end if
+        if (p%run < 1 .or. p%run > d%n_runs) return
+        if (d%runs(p%run)%kind /= RUN_TEXT .or. .not. allocated(d%runs(p%run)%text)) return
+        p%offset = max(0, min(p%offset, len(d%runs(p%run)%text)))
+        do while (p%offset > 0 .and. p%offset < len(d%runs(p%run)%text))
+            if (iand(iachar(d%runs(p%run)%text(p%offset + 1:p%offset + 1)), 192) /= 128) exit
+            p%offset = p%offset - 1
+        end do
     end function normal
 
     logical function later(a, b)

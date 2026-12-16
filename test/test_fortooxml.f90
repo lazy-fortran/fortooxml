@@ -565,6 +565,14 @@ contains
         call docx_insert(d, edit_place_t(body(2), 0, 0), "Summary", st)
         call check(st%ok() .and. docx_para_text(d, body(2)) == "Summary" .and. &
             d%runs(d%paras(body(2))%first_run)%rp%size == 32, "typing into an empty paragraph in its style")
+        ! "ü" is two bytes; places inside it mean the place before it
+        call docx_insert(d, edit_place_t(body(2), 0, 0), "Grüße ", st)
+        call docx_delete(d, edit_place_t(body(2), d%paras(body(2))%first_run, 3), &
+            edit_place_t(body(2), d%paras(body(2))%first_run, 6), st)
+        call check(st%ok() .and. docx_para_text(d, body(2)) == "Gre Summary", &
+            "an edit never splits a UTF-8 character")
+        call docx_delete(d, edit_place_t(body(2), d%paras(body(2))%first_run, 0), &
+            edit_place_t(body(2), d%paras(body(2))%first_run, 4), st)
         call docx_save(d, dir // "/typed.docx", st)
         call check(st%ok(), "the edited document saves")
         call docx_open_file(dir // "/typed.docx", e, st)
