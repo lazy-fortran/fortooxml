@@ -62,7 +62,8 @@ module ooxml_props
         integer :: line = UNSET, line_rule = UNSET   ! auto: 240ths of a line
         integer :: keep_next = UNSET, keep_lines = UNSET, page_break_before = UNSET
         integer :: no_hyphens = UNSET    ! w:suppressAutoHyphens
-        integer :: auto_before = UNSET   ! 1: the space before is HTML's automatic one
+        ! 1: the space before or after is HTML's automatic one (w:beforeAutospacing)
+        integer :: auto_before = UNSET, auto_after = UNSET
         integer :: widow_control = UNSET    ! Word keeps two lines together when unset
         ! w:pBdr: top, left, bottom, right and between (EDGE_INSIDE_H)
         type(border_t) :: border(5)
@@ -131,6 +132,7 @@ contains
         p%keep_lines = pick(base%keep_lines, over%keep_lines)
         p%no_hyphens = pick(base%no_hyphens, over%no_hyphens)
         p%auto_before = pick(base%auto_before, over%auto_before)
+        p%auto_after = pick(base%auto_after, over%auto_after)
         p%widow_control = pick(base%widow_control, over%widow_control)
         p%border = merge_border(base%border, over%border)
         call merge_tabs(base, over, p)
@@ -401,17 +403,12 @@ contains
         if (c > 0) r%style = xml_attr(doc, c, "val")
     end function read_rprops
 
-    type(pprops_t) function read_pprops(doc, ppr, w, paragraph) result(p)
-        !! Direct paragraph properties of a `w:pPr` element; `paragraph` for
-        !! a paragraph's own, not a style's.
+    type(pprops_t) function read_pprops(doc, ppr, w) result(p)
+        !! Direct paragraph properties of a `w:pPr` element.
         type(xml_doc_t), intent(in) :: doc
         integer, intent(in) :: ppr, w
-        logical, intent(in), optional :: paragraph
         integer :: c, hanging
-        logical :: direct_auto
         character(len=:), allocatable :: v
-        direct_auto = .false.
-        if (present(paragraph)) direct_auto = paragraph
         if (ppr == 0) return
         c = xml_child(doc, ppr, w, "pStyle")
         if (c > 0) p%style = xml_attr(doc, c, "val")
@@ -443,13 +440,10 @@ contains
         if (c > 0) then
             p%space_before = twips(doc, c, "before")
             p%space_after = twips(doc, c, "after")
-            ! HTML's automatic spacing: 14 pt above and below (Word uses it
-            ! where a paragraph sets it itself, not through its style)
-            if (direct_auto .and. auto_on(c, "beforeAutospacing")) then
-                p%space_before = 280
-                p%auto_before = 1
-            end if
-            if (direct_auto .and. auto_on(c, "afterAutospacing")) p%space_after = 280
+            ! HTML's automatic spacing, 14 pt above and below where the
+            ! document's settings allow it (layout decides)
+            if (xml_has_attr(doc, c, "beforeAutospacing")) p%auto_before = merge(1, 0, auto_on(c, "beforeAutospacing"))
+            if (xml_has_attr(doc, c, "afterAutospacing")) p%auto_after = merge(1, 0, auto_on(c, "afterAutospacing"))
             p%line = twips(doc, c, "line")
             if (xml_has_attr(doc, c, "lineRule")) then
                 v = xml_attr(doc, c, "lineRule")
