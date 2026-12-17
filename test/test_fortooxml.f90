@@ -1097,6 +1097,10 @@ contains
             d%runs(d%paras(2)%first_run)%rp%color == int(z'0563C1'), &
             "contents entries without the Hyperlink style, other links with it")
         call check(d%paras(3)%mark%color == int(z'0563C1'), "a paragraph mark's character style")
+        ! no document defaults: Word 2024's own, 8 pt after, lines of 278/240,
+        ! 12 pt text
+        call check(d%default_pp%space_after == 160 .and. d%default_pp%line == 278 .and. d%default_rp%size == 24, &
+            "Word's own defaults where the document gives none")
         ! the Symbol font's a and U+F062 are alpha and beta, w:sym F067 gamma
         call check(docx_para_text(d, 4) == achar(206) // achar(177) // achar(206) // achar(178) // &
             achar(206) // achar(179) .and. trim(d%runs(d%paras(4)%first_run)%rp%font) == "Times New Roman", &
