@@ -108,6 +108,9 @@ module ooxml_docx
         type(rprops_t) :: label_rp
         integer :: label_indent = 0     ! twips from the left indent to the text
         character(len=8) :: label_suffix = "tab", label_jc = "left"
+        ! the font the level gives its label when it draws it in another
+        ! (a Symbol or Wingdings bullet in the paragraph mark's font)
+        character(len=32) :: label_face = ""
         logical :: in_box = .false.     ! in a text box, not the document's main text
         ! the paragraph mark as a tracked change: CHANGE_DELETE joins the
         ! paragraph with the next one once the change is accepted
@@ -1347,8 +1350,10 @@ contains
                 d%paras(k)%label_jc = lv%jc
                 ! the number in the paragraph mark's formatting, as Word draws it
                 d%paras(k)%label_rp = merge_r(d%paras(k)%mark, lv%rp)
-                if (index(lv%rp%font, "Symbol") > 0 .or. index(lv%rp%font, "Wingdings") > 0) &
+                if (index(lv%rp%font, "Symbol") > 0 .or. index(lv%rp%font, "Wingdings") > 0) then
+                    d%paras(k)%label_face = lv%rp%font
                     d%paras(k)%label_rp%font = d%paras(k)%mark%font
+                end if
             end associate
         end if
         d%paras(k)%level = heading_level(d, d%paras(k)%pp)

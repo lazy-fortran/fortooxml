@@ -519,6 +519,7 @@ contains
         call check(trim(d%paras(body(1))%label_suffix) == "space", "the label's suffix")
         call check(d%paras(body(size(body)))%label == utf8_encode(8594), &
             "a Symbol-font bullet is that font's character (U+F0AE an arrow)")
+        call check(trim(d%paras(body(size(body)))%label_face) == "Symbol", "the label's own font is kept")
         associate (r => d%runs(d%paras(body(6))%first_run))
             call check(r%rp%shade == int(z'FFFF00') .and. r%rp%spacing == 40, "run shading and spacing, decimals rounded")
             call check(r%rp%position == -6 .and. trim(r%rp%font_ea) == "SimSun", &
