@@ -1086,7 +1086,9 @@ contains
         call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // NSW // &
             '><w:body><w:p><w:pPr><w:pStyle w:val="Verzeichnis1"/></w:pPr>' // link // '</w:p>' // &
             '<w:p>' // link // '</w:p><w:p><w:pPr><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr></w:pPr>' // &
-            '</w:p></w:body></w:document>'))
+            '</w:p><w:p><w:r><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr><w:t>a' // &
+            achar(239) // achar(129) // achar(162) // '</w:t></w:r><w:r><w:sym w:font="Symbol" w:char="F067"/>' // &
+            '</w:r></w:p></w:body></w:document>'))
         call zip_finish(z, bytes)
         call docx_open(bytes, d, st)
         call check(st%ok(), "a table of contents opens")
@@ -1095,6 +1097,10 @@ contains
             d%runs(d%paras(2)%first_run)%rp%color == int(z'0563C1'), &
             "contents entries without the Hyperlink style, other links with it")
         call check(d%paras(3)%mark%color == int(z'0563C1'), "a paragraph mark's character style")
+        ! the Symbol font's a and U+F062 are alpha and beta, w:sym F067 gamma
+        call check(docx_para_text(d, 4) == achar(206) // achar(177) // achar(206) // achar(178) // &
+            achar(206) // achar(179) .and. trim(d%runs(d%paras(4)%first_run)%rp%font) == "Times New Roman", &
+            "the Symbol font's letters in Unicode")
     end subroutine check_toc_links
 
     function item(num, level) result(x)
