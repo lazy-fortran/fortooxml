@@ -1037,7 +1037,7 @@ contains
             ' ' // NSM // '><w:body><w:p><m:oMathPara><m:oMath><m:nary><m:naryPr><m:chr m:val="' // &
             achar(226) // achar(136) // achar(145) // '"/></m:naryPr><m:sub><m:r><m:t>i</m:t></m:r></m:sub>' // &
             '<m:sup/><m:e><m:r><m:t>x</m:t></m:r></m:e></m:nary><m:nary><m:sub><m:r><m:t>0</m:t></m:r>' // &
-            '</m:sub><m:sup/><m:e><m:r><m:t>y</m:t></m:r></m:e></m:nary><m:r><m:rPr><m:scr m:val="script"/>' // &
+            '</m:sub><m:sup/><m:e><m:r><m:t>y</m:t></m:r></m:e></m:nary><m:r><m:rPr><m:scr m:val="double-struck"/>' // &
             '<m:nor/></m:rPr><m:t>F G</m:t></m:r></m:oMath></m:oMathPara></w:p>' // &
             '</w:body></w:document>'))
         call zip_finish(z, bytes)
@@ -1050,7 +1050,7 @@ contains
                 "limits under a sum, beside an integral, by default")
         end associate
         associate (run => d%math%nodes(d%math%nodes(root)%kids(3)))
-            call check(run%script == "script" .and. run%normal .and. run%plain, &
+            call check(run%script == "double-struck" .and. run%normal .and. run%plain, &
                 "a run's math alphabet and normal text")
         end associate
     end subroutine check_nary_limits
