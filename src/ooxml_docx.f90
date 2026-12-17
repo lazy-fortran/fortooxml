@@ -881,7 +881,13 @@ contains
                 end if
             end do
             if (a%lvl(ilvl)%fmt == "bullet") then
-                label = bullet(a%lvl(ilvl)%text)
+                ! a bullet in the Symbol font is that font's character
+                ! (U+F0AE an arrow); other private-use bullets as Wingdings'
+                if (trim(a%lvl(ilvl)%rp%font) == "Symbol") then
+                    label = symbol_unicode(a%lvl(ilvl)%text)
+                else
+                    label = bullet(a%lvl(ilvl)%text)
+                end if
                 return
             end if
             if (a%lvl(ilvl)%fmt == "none") then
