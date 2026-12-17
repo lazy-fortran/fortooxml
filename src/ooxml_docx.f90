@@ -13,7 +13,7 @@ module ooxml_docx
     use ooxml_package, only: package_t, package_open, package_part, package_rels, package_main, rel_t, &
         REL_STYLES, REL_SETTINGS, REL_FONT_TABLE, REL_FOOTNOTES, REL_ENDNOTES, REL_COMMENTS, REL_NUMBERING, REL_THEME, REL_HEADER, REL_FOOTER, REL_HYPERLINK, REL_IMAGE
     use ooxml_math, only: math_t, math_read, M_TEXT
-    use ooxml_props, only: rprops_t, pprops_t, tcprops_t, merge_r, merge_p, merge_tc, read_rprops, &
+    use ooxml_props, only: LINE_AUTO, rprops_t, pprops_t, tcprops_t, merge_r, merge_p, merge_tc, read_rprops, &
         read_pprops, read_tcprops, border_t, read_border_of, UNSET, twips, hex_color, on_off, EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, &
         EDGE_RIGHT, EDGE_INSIDE_H, EDGE_INSIDE_V
     implicit none
@@ -643,6 +643,12 @@ contains
         type(status_t) :: st
         type(style_t), allocatable :: all(:)
         integer :: c, w, n, dd, e, tblpr
+        ! where the document gives none, Word 2024's own defaults: 12 pt text,
+        ! 8 pt after a paragraph and lines of 278/240 (1.16)
+        d%default_rp%size = 24
+        d%default_pp%space_after = 160
+        d%default_pp%line = 278
+        d%default_pp%line_rule = LINE_AUTO
         name = rel_target(d, 1, "", REL_STYLES)
         if (len(name) == 0) return
         call package_part(d%pkg, name, text, st)
@@ -653,10 +659,14 @@ contains
         if (w == 0) w = xml_ns_number(x, NS_W_STRICT)
         dd = xml_child(x, x%root, w, "docDefaults")
         if (dd > 0) then
-            e = xml_child(x, xml_child(x, dd, w, "rPrDefault"), w, "rPr")
-            d%default_rp = read_rprops(x, e, w)
-            e = xml_child(x, xml_child(x, dd, w, "pPrDefault"), w, "pPr")
-            d%default_pp = read_pprops(x, e, w)
+            if (xml_child(x, dd, w, "rPrDefault") > 0) then
+                e = xml_child(x, xml_child(x, dd, w, "rPrDefault"), w, "rPr")
+                d%default_rp = read_rprops(x, e, w)
+            end if
+            if (xml_child(x, dd, w, "pPrDefault") > 0) then
+                e = xml_child(x, xml_child(x, dd, w, "pPrDefault"), w, "pPr")
+                d%default_pp = read_pprops(x, e, w)
+            end if
         end if
         allocate (all(x%n))
         n = 0
