@@ -256,7 +256,7 @@ contains
             'w:w="5000"/><w:tblLayout w:type="fixed"/><w:tblLook w:firstRow="1" w:val="0000"/>' // &
             '</w:tblPr><w:tblGrid><w:gridCol w:w="1980"/><w:gridCol w:w="1980"/></w:tblGrid>' // &
             row // row // row // '</w:tbl>' // &
-            '<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="9000"/><w:tab w:val="left" ' // &
+            '<w:p><w:pPr><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9000"/><w:tab w:val="left" ' // &
             'w:pos="720"/><w:tab w:val="clear" w:pos="720"/></w:tabs>' // &
             '<w:pBdr><w:top w:val="single" w:sz="8" w:space="4"/><w:between ' // &
             'w:val="double" w:sz="4" w:space="1"/></w:pBdr>' // &
@@ -355,7 +355,8 @@ contains
             .and. d%paras(k)%pp%border(1)%space == 4 .and. d%paras(k)%pp%border(5)%style == BORDER_DOUBLE &
             .and. d%paras(k)%pp%border(3)%style == UNSET, "paragraph borders with their spacing")
         call check(d%paras(k)%pp%n_tabs == 1 .and. d%paras(k)%pp%tab_pos(1) == 9000 .and. &
-            d%paras(k)%pp%tab_kind(1) == TAB_RIGHT, "tab stops, a cleared one removed")
+            d%paras(k)%pp%tab_kind(1) == TAB_RIGHT .and. d%paras(k)%pp%tab_leader(1) == 46, &
+            "tab stops with their leader, a cleared one removed")
         call check(d%default_tab == 720, "default tab stops every half inch without settings")
         if (size(d%sections) == 2) call check(d%sections(2)%title_page .and. &
             .not. d%sections(1)%title_page, "title page of a section")

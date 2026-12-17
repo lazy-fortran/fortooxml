@@ -82,6 +82,9 @@ module ooxml_props
         ! TAB_* kind; a clear stop removes one of the style beneath
         integer :: n_tabs = 0
         integer :: tab_pos(MAX_TABS) = 0, tab_kind(MAX_TABS) = 0
+        ! the character that fills the space before each stop: 0 none, or
+        ! the code point of dots, hyphens, underscores or middle dots
+        integer :: tab_leader(MAX_TABS) = 0
         integer :: contextual = UNSET
         integer :: outline = UNSET
         integer :: num_id = UNSET, ilvl = UNSET
@@ -181,15 +184,17 @@ contains
         !! the same place; clear stops of `over` remove them.
         type(pprops_t), intent(in) :: base, over
         type(pprops_t), intent(inout) :: p
-        integer :: k, j, n, pos(MAX_TABS), kind(MAX_TABS)
+        integer :: k, j, n, pos(MAX_TABS), kind(MAX_TABS), lead(MAX_TABS)
         n = base%n_tabs
         pos(1:n) = base%tab_pos(1:n)
         kind(1:n) = base%tab_kind(1:n)
+        lead(1:n) = base%tab_leader(1:n)
         do k = 1, over%n_tabs
             j = findloc(pos(1:n), over%tab_pos(k), 1)
             if (j > 0) then
                 pos(j:n - 1) = pos(j + 1:n)
                 kind(j:n - 1) = kind(j + 1:n)
+                lead(j:n - 1) = lead(j + 1:n)
                 n = n - 1
             end if
             if (over%tab_kind(k) == TAB_CLEAR .or. n == MAX_TABS) cycle
@@ -198,10 +203,12 @@ contains
                 if (pos(j - 1) <= over%tab_pos(k)) exit
                 pos(j) = pos(j - 1)
                 kind(j) = kind(j - 1)
+                lead(j) = lead(j - 1)
                 j = j - 1
             end do
             pos(j) = over%tab_pos(k)
             kind(j) = over%tab_kind(k)
+            lead(j) = over%tab_leader(k)
             n = n + 1
         end do
         p%n_tabs = n
@@ -209,6 +216,8 @@ contains
         p%tab_kind = 0
         p%tab_pos(1:n) = pos(1:n)
         p%tab_kind(1:n) = kind(1:n)
+        p%tab_leader = 0
+        p%tab_leader(1:n) = lead(1:n)
     end subroutine merge_tabs
 
     elemental type(border_t) function merge_border(base, over) result(b)
@@ -305,6 +314,16 @@ contains
                             p%tab_kind(p%n_tabs) = TAB_CLEAR
                         case default
                             p%tab_kind(p%n_tabs) = TAB_LEFT
+                        end select
+                        select case (xml_attr(doc, c, "leader", "none"))
+                        case ("dot")
+                            p%tab_leader(p%n_tabs) = 46
+                        case ("hyphen")
+                            p%tab_leader(p%n_tabs) = 45
+                        case ("underscore", "heavy")
+                            p%tab_leader(p%n_tabs) = 95
+                        case ("middleDot")
+                            p%tab_leader(p%n_tabs) = 183
                         end select
                     end if
                 end if
