@@ -30,6 +30,7 @@ program test_fortooxml
     call check_toc_links()
     call check_nary_limits()
     call check_presentation()
+    call check_workbook()
     call check_helpy()
     write (*, '(a, i0, a, i0, a)') "fortooxml: ", checked, " checks, ", failures, " failures"
     if (failures > 0) error stop 1
@@ -1095,6 +1096,71 @@ contains
         call check(d%paras(p)%label == achar(226) // achar(128) // achar(162) .and. d%paras(p)%pp%ind_left == 540 &
             .and. d%paras(p)%pp%ind_first == -540, "a bullet at the hanging indent")
     end subroutine check_presentation
+
+    subroutine check_workbook()
+        !! Excel's number formats on known values, and a workbook of one sheet
+        !! with a shared string, a styled number, a column width and a merge.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        use fortdoc, only: CELL_STRING, CELL_NUMBER
+        character(*), parameter :: NSS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(xlsx_t) :: d
+        type(status_t) :: st
+        call check(excel_format(1234.5678d0, "General", .false.) == "1234.5678" .and. &
+            excel_format(0.1d0 + 0.2d0, "General", .false.) == "0.3" .and. &
+            excel_format(42d0, "General", .false.) == "42", "General")
+        call check(excel_format(3.14159d0, "0.00", .false.) == "3.14" .and. &
+            excel_format(1234567d0, "#,##0", .false.) == "1,234,567" .and. &
+            excel_format(0.256d0, "0%", .false.) == "26%", "decimals, thousands, percent")
+        call check(excel_format(45000d0, "dd.mm.yyyy", .false.) == "15.03.2023" .and. &
+            excel_format(45000.75d0, "hh:mm", .false.) == "18:00", "dates and times")
+        call check(excel_format(-5d0, "#,##0;(#,##0)", .false.) == "(5)" .and. &
+            excel_format(12345d0, "0.00E+00", .false.) == "1.23E+04", "negative section, scientific")
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<Relationships xmlns="http://schemas.openxmlformats.org/' // &
+            'package/2006/relationships"><Relationship Id="rId1" Type="' // RELS // 'officeDocument" ' // &
+            'Target="xl/workbook.xml"/></Relationships>'))
+        call zip_add(z, "xl/_rels/workbook.xml.rels", str_to_bytes('<Relationships xmlns="http://schemas.' // &
+            'openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' // RELS // &
+            'worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="' // RELS // &
+            'sharedStrings" Target="sharedStrings.xml"/><Relationship Id="rId3" Type="' // RELS // &
+            'styles" Target="styles.xml"/></Relationships>'))
+        call zip_add(z, "xl/workbook.xml", str_to_bytes('<workbook ' // NSS // '><sheets><sheet name="Data" ' // &
+            'sheetId="1" r:id="rId1"/></sheets></workbook>'))
+        call zip_add(z, "xl/sharedStrings.xml", str_to_bytes('<sst ' // NSS // '><si><t>Total</t></si></sst>'))
+        call zip_add(z, "xl/styles.xml", str_to_bytes('<styleSheet ' // NSS // '><fonts><font><sz val="11"/>' // &
+            '<name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills>' // &
+            '<fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>' // &
+            '</fills><borders><border/></borders><cellXfs><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>' // &
+            '<xf numFmtId="4" fontId="1" fillId="0" borderId="0"/></cellXfs></styleSheet>'))
+        call zip_add(z, "xl/worksheets/sheet1.xml", str_to_bytes('<worksheet ' // NSS // '><cols><col min="1" ' // &
+            'max="1" width="20" customWidth="1"/></cols><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c>' // &
+            '<c r="B1" s="1"><v>1234.5</v></c></row></sheetData><mergeCells><mergeCell ref="A2:B3"/>' // &
+            '</mergeCells></worksheet>'))
+        call zip_finish(z, bytes)
+        call xlsx_open(bytes, d, st)
+        call check(st%ok(), "a workbook opens")
+        if (.not. st%ok()) return
+        call check(size(d%sheets) == 1, "one sheet")
+        if (size(d%sheets) /= 1) return
+        associate (s => d%sheets(1))
+            call check(s%name == "Data" .and. s%n_cells == 2, "its name and two cells")
+            call check(s%cells(1)%kind == CELL_STRING .and. s%cells(1)%text == "Total", "a shared string")
+            call check(s%cells(2)%kind == CELL_NUMBER .and. s%cells(2)%text == "1,234.50" .and. &
+                d%cell_styles(s%cells(2)%style)%font%bold == 1, "a bold number with thousands and two decimals")
+            ! a width of 20 with a 7 px digit: 140 px, 105 pt; the default 64 px
+            call check(abs(s%col_width(1) - 105.0) < 1.0e-3 .and. abs(s%default_width - 48.0) < 1.0e-3, &
+                "column widths in points")
+            call check(size(s%merges, 2) == 1 .and. all(s%merges(:, 1) == [2, 1, 3, 2]), "a merged range")
+        end associate
+    end subroutine check_workbook
 
     subroutine check_toc_links()
         !! Hyperlinks of a table of contents (paragraph style "toc 1") show

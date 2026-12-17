@@ -1,0 +1,1225 @@
+module ooxml_xlsx
+    !! Excel workbooks (SpreadsheetML) read into the common model's sheets:
+    !! cells with their values (shared strings, inline strings, numbers,
+    !! booleans, errors, cached formula results) shown through their number
+    !! formats, cell styles (fonts, fills, borders, alignment), column widths
+    !! and row heights in points, hidden rows and columns, merged ranges,
+    !! print areas and page setup. Column widths in characters become points
+    !! by the maximum digit width of the workbook's default font, as Excel
+    !! computes them.
+    use iso_fortran_env, only: int8, int64, dp => real64
+    use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, read_file
+    use fortstd_xml, only: xml_doc_t, xml_parse, xml_attr, xml_has_attr, xml_local, xml_content, XML_ELEMENT
+    use ooxml_package, only: package_t, package_open, package_part, package_rels, package_main, rel_t
+    use fortdoc
+    implicit none
+    private
+    public :: xlsx_t, xlsx_open, xlsx_open_file, excel_format
+
+    character(*), parameter :: REL_SHEET = &
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+    character(*), parameter :: REL_STRINGS = &
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings"
+    character(*), parameter :: REL_XSTYLES = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
+    character(*), parameter :: REL_XTHEME = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme"
+
+    type :: str_t
+        character(len=:), allocatable :: s
+    end type str_t
+
+    type, public, extends(document_t) :: xlsx_t
+        !! An Excel workbook: the common model with its package.
+        type(package_t) :: pkg
+        type(str_t), allocatable :: strings(:)
+        integer, allocatable :: fmt_ids(:)
+        character(len=64), allocatable :: fmt_codes(:)
+        ! the maximum digit width of the default font in pixels at 96 dpi
+        real :: digit = 7.0
+        logical :: date1904 = .false.
+    contains
+        procedure :: image => xlsx_image
+    end type xlsx_t
+
+contains
+
+    subroutine xlsx_open_file(path, d, st)
+        character(*), intent(in) :: path
+        type(xlsx_t), intent(out) :: d
+        type(status_t), intent(out) :: st
+        integer(int8), allocatable :: bytes(:)
+        call read_file(path, bytes, st)
+        if (.not. st%ok()) return
+        call xlsx_open(bytes, d, st)
+    end subroutine xlsx_open_file
+
+    subroutine xlsx_image(self, name, data, st)
+        class(xlsx_t), intent(in) :: self
+        character(*), intent(in) :: name
+        character(len=:), allocatable, intent(out) :: data
+        type(status_t), intent(out) :: st
+        call package_part(self%pkg, name, data, st)
+    end subroutine xlsx_image
+
+    subroutine xlsx_open(bytes, d, st)
+        !! The workbook held in `bytes`.
+        integer(int8), intent(in) :: bytes(:)
+        type(xlsx_t), intent(out) :: d
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: main, text
+        type(xml_doc_t) :: wb
+        type(rel_t), allocatable :: rels(:)
+        type(status_t) :: rst
+        integer :: c, sh, k, n, j, ls
+        character(len=:), allocatable :: id, name, state, area
+        call package_open(bytes, d%pkg, st)
+        if (.not. st%ok()) return
+        call package_main(d%pkg, main, st)
+        if (.not. st%ok()) return
+        call package_part(d%pkg, main, text, st)
+        if (.not. st%ok()) return
+        call xml_parse(text, wb, st)
+        if (.not. st%ok()) return
+        call package_rels(d%pkg, main, rels, rst)
+        allocate (d%sheets(0), d%strings(0), d%fmt_ids(0), d%fmt_codes(0), d%cell_styles(0))
+        allocate (d%body(0), d%sections(0))
+        call read_theme_colors(d, rels)
+        call read_strings(d, rels)
+        call read_styles(d, rels)
+        c = first(wb, wb%root, "workbookPr")
+        if (c > 0) d%date1904 = xml_attr(wb, c, "date1904") == "1" .or. xml_attr(wb, c, "date1904") == "true"
+        sh = first(wb, first(wb, wb%root, "sheets"), "sheet")
+        n = 0
+        do while (sh > 0)
+            if (xml_local(wb, sh) == "sheet") then
+                n = n + 1
+                id = xml_attr(wb, sh, "r:id")
+                name = xml_attr(wb, sh, "name")
+                state = xml_attr(wb, sh, "state")
+                do k = 1, size(rels)
+                    if (rels(k)%id == id) then
+                        call read_sheet(d, rels(k)%target, name, state /= "" .and. state /= "visible")
+                        exit
+                    end if
+                end do
+            end if
+            sh = next_el(wb, sh)
+        end do
+        ! print areas: defined names _xlnm.Print_Area of a sheet
+        c = first(wb, first(wb, wb%root, "definedNames"), "definedName")
+        do while (c > 0)
+            if (xml_attr(wb, c, "name") == "_xlnm.Print_Area" .and. xml_has_attr(wb, c, "localSheetId")) then
+                ls = int(num(xml_attr(wb, c, "localSheetId"))) + 1
+                area = xml_content(wb, c)
+                if (ls >= 1 .and. ls <= size(d%sheets)) call print_area(area, d%sheets(ls)%area)
+            end if
+            c = next_el(wb, c)
+        end do
+        j = 0
+        st = status_t()
+    end subroutine xlsx_open
+
+    ! --- XML helpers ---------------------------------------------------------
+
+    integer function first(x, node, local) result(c)
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: node
+        character(*), intent(in) :: local
+        c = 0
+        if (node <= 0) return
+        c = x%nodes(node)%first
+        do while (c > 0)
+            if (x%nodes(c)%kind == XML_ELEMENT) then
+                if (xml_local(x, c) == local) return
+            end if
+            c = x%nodes(c)%next
+        end do
+    end function first
+
+    integer function next_el(x, node) result(c)
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: node
+        c = x%nodes(node)%next
+        do while (c > 0)
+            if (x%nodes(c)%kind == XML_ELEMENT) return
+            c = x%nodes(c)%next
+        end do
+    end function next_el
+
+    real(dp) function num(s) result(v)
+        character(*), intent(in) :: s
+        integer :: ios
+        v = 0
+        if (len_trim(s) == 0) return
+        read (s, *, iostat=ios) v
+        if (ios /= 0) v = 0
+    end function num
+
+    function rel_of(rels, rtype) result(t)
+        type(rel_t), intent(in) :: rels(:)
+        character(*), intent(in) :: rtype
+        character(len=:), allocatable :: t
+        integer :: k
+        t = ""
+        do k = 1, size(rels)
+            if (rels(k)%type == rtype) then
+                t = rels(k)%target
+                return
+            end if
+        end do
+    end function rel_of
+
+    ! --- shared parts ----------------------------------------------------------
+
+    subroutine read_theme_colors(d, rels)
+        type(xlsx_t), intent(inout) :: d
+        type(rel_t), intent(in) :: rels(:)
+        type(xml_doc_t) :: x
+        type(status_t) :: st
+        character(len=:), allocatable :: name, text
+        character(*), parameter :: SLOTS(12) = [character(8) :: "dk1", "lt1", "dk2", "lt2", "accent1", &
+            "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"]
+        integer :: k, j
+        name = rel_of(rels, REL_XTHEME)
+        if (len(name) == 0) return
+        call package_part(d%pkg, name, text, st)
+        if (.not. st%ok()) return
+        call xml_parse(text, x, st)
+        if (.not. st%ok()) return
+        do k = 1, size(x%nodes)
+            if (x%nodes(k)%kind /= XML_ELEMENT .or. x%nodes(k)%parent <= 0) cycle
+            select case (xml_local(x, k))
+            case ("srgbClr", "sysClr")
+                do j = 1, 12
+                    if (xml_local(x, x%nodes(k)%parent) /= trim(SLOTS(j))) cycle
+                    if (xml_local(x, k) == "srgbClr") then
+                        d%theme_colors(j) = hexval(xml_attr(x, k, "val"))
+                    else
+                        d%theme_colors(j) = hexval(xml_attr(x, k, "lastClr"))
+                    end if
+                end do
+            case ("latin")
+                if (xml_local(x, x%nodes(k)%parent) == "minorFont") d%minor_font = xml_attr(x, k, "typeface")
+                if (xml_local(x, x%nodes(k)%parent) == "majorFont") d%major_font = xml_attr(x, k, "typeface")
+            end select
+        end do
+    end subroutine read_theme_colors
+
+    integer function hexval(s) result(c)
+        !! "RRGGBB" or "AARRGGBB" as 0xRRGGBB, -1 if not a colour.
+        character(*), intent(in) :: s
+        integer :: ios, n
+        c = -1
+        n = len_trim(s)
+        if (n /= 6 .and. n /= 8) return
+        read (s(n - 5:n), '(z6)', iostat=ios) c
+        if (ios /= 0) c = -1
+    end function hexval
+
+    integer function colour(d, x, node) result(c)
+        !! A spreadsheet colour element: rgb, theme with tint, indexed.
+        type(xlsx_t), intent(in) :: d
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: node
+        integer :: t, idx
+        real :: tint
+        integer, parameter :: INDEXED(0:15) = [0, int(z'FFFFFF'), int(z'FF0000'), int(z'00FF00'), &
+            int(z'0000FF'), int(z'FFFF00'), int(z'FF00FF'), int(z'00FFFF'), 0, int(z'FFFFFF'), &
+            int(z'FF0000'), int(z'00FF00'), int(z'0000FF'), int(z'FFFF00'), int(z'FF00FF'), int(z'00FFFF')]
+        c = -1
+        if (node <= 0) return
+        if (xml_has_attr(x, node, "rgb")) then
+            c = hexval(xml_attr(x, node, "rgb"))
+        else if (xml_has_attr(x, node, "theme")) then
+            t = int(num(xml_attr(x, node, "theme")))
+            ! Excel numbers the theme's colours lt1, dk1, lt2, dk2, accents...
+            select case (t)
+            case (0); c = d%theme_colors(2)
+            case (1); c = d%theme_colors(1)
+            case (2); c = d%theme_colors(4)
+            case (3); c = d%theme_colors(3)
+            case (4:11); c = d%theme_colors(t + 1)
+            case default; c = 0
+            end select
+        else if (xml_has_attr(x, node, "indexed")) then
+            idx = int(num(xml_attr(x, node, "indexed")))
+            if (idx >= 0 .and. idx <= 15) then
+                c = INDEXED(idx)
+            else if (idx == 64) then
+                c = 0
+            end if
+        end if
+        if (c >= 0 .and. xml_has_attr(x, node, "tint")) then
+            tint = real(num(xml_attr(x, node, "tint")))
+            c = tinted(c, tint)
+        end if
+    end function colour
+
+    integer function tinted(c, t) result(r)
+        !! A colour lightened (t > 0) or darkened (t < 0) as Excel tints.
+        integer, intent(in) :: c
+        real, intent(in) :: t
+        integer :: ch(3), j
+        real :: v
+        ch = [iand(ishft(c, -16), 255), iand(ishft(c, -8), 255), iand(c, 255)]
+        do j = 1, 3
+            v = real(ch(j))
+            if (t < 0) then
+                v = v * (1 + t)
+            else
+                v = v + (255 - v) * t
+            end if
+            ch(j) = max(0, min(255, nint(v)))
+        end do
+        r = ishft(ch(1), 16) + ishft(ch(2), 8) + ch(3)
+    end function tinted
+
+    subroutine read_strings(d, rels)
+        type(xlsx_t), intent(inout) :: d
+        type(rel_t), intent(in) :: rels(:)
+        type(xml_doc_t) :: x
+        type(status_t) :: st
+        character(len=:), allocatable :: name, text
+        integer :: si, n
+        name = rel_of(rels, REL_STRINGS)
+        if (len(name) == 0) return
+        call package_part(d%pkg, name, text, st)
+        if (.not. st%ok()) return
+        call xml_parse(text, x, st)
+        if (.not. st%ok()) return
+        n = 0
+        si = first(x, x%root, "si")
+        do while (si > 0)
+            n = n + 1
+            si = next_el(x, si)
+        end do
+        deallocate (d%strings)
+        allocate (d%strings(n))
+        n = 0
+        si = first(x, x%root, "si")
+        do while (si > 0)
+            n = n + 1
+            d%strings(n)%s = rich_text(x, si)
+            si = next_el(x, si)
+        end do
+    end subroutine read_strings
+
+    function rich_text(x, si) result(s)
+        !! The text of a string item: its t, or the t of its runs (not the
+        !! phonetic runs).
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: si
+        character(len=:), allocatable :: s
+        integer :: c
+        s = ""
+        c = x%nodes(si)%first
+        do while (c > 0)
+            if (x%nodes(c)%kind == XML_ELEMENT) then
+                select case (xml_local(x, c))
+                case ("t"); s = s // xml_content(x, c)
+                case ("r"); s = s // xml_content(x, first(x, c, "t"))
+                end select
+            end if
+            c = x%nodes(c)%next
+        end do
+    end function rich_text
+
+    subroutine read_styles(d, rels)
+        !! Number formats, fonts, fills, borders and cell formats (cellXfs).
+        type(xlsx_t), intent(inout) :: d
+        type(rel_t), intent(in) :: rels(:)
+        type(xml_doc_t) :: x
+        type(status_t) :: st
+        character(len=:), allocatable :: name, text
+        type(rprops_t), allocatable :: fonts(:)
+        integer, allocatable :: fills(:)
+        type(border_t), allocatable :: borders(:, :)
+        integer :: c, e, k, n, a
+        type(cell_style_t) :: cs
+        name = rel_of(rels, REL_XSTYLES)
+        allocate (fonts(0), fills(0), borders(4, 0))
+        if (len(name) == 0) then
+            d%cell_styles = [cell_style_t()]
+            return
+        end if
+        call package_part(d%pkg, name, text, st)
+        if (.not. st%ok()) return
+        call xml_parse(text, x, st)
+        if (.not. st%ok()) return
+        c = first(x, first(x, x%root, "numFmts"), "numFmt")
+        do while (c > 0)
+            d%fmt_ids = [d%fmt_ids, int(num(xml_attr(x, c, "numFmtId")))]
+            d%fmt_codes = [character(len=64) :: d%fmt_codes, xml_attr(x, c, "formatCode")]
+            c = next_el(x, c)
+        end do
+        c = first(x, first(x, x%root, "fonts"), "font")
+        do while (c > 0)
+            fonts = [fonts, font(c)]
+            c = next_el(x, c)
+        end do
+        if (size(fonts) > 0) then
+            d%default_rp = fonts(1)
+            d%digit = digit_width(trim(fonts(1)%font), fonts(1)%size)
+        end if
+        c = first(x, first(x, x%root, "fills"), "fill")
+        do while (c > 0)
+            e = first(x, c, "patternFill")
+            k = -1
+            if (e > 0) then
+                if (xml_attr(x, e, "patternType") /= "none" .and. len(xml_attr(x, e, "patternType")) > 0) &
+                    k = colour(d, x, first(x, e, "fgColor"))
+            end if
+            fills = [fills, k]
+            c = next_el(x, c)
+        end do
+        c = first(x, first(x, x%root, "borders"), "border")
+        n = 0
+        do while (c > 0)
+            n = n + 1
+            c = next_el(x, c)
+        end do
+        deallocate (borders)
+        allocate (borders(4, n))
+        n = 0
+        c = first(x, first(x, x%root, "borders"), "border")
+        do while (c > 0)
+            n = n + 1
+            borders(1, n) = edge(first(x, c, "top"))
+            borders(2, n) = edge(first(x, c, "left"))
+            borders(3, n) = edge(first(x, c, "bottom"))
+            borders(4, n) = edge(first(x, c, "right"))
+            c = next_el(x, c)
+        end do
+        c = first(x, first(x, x%root, "cellXfs"), "xf")
+        do while (c > 0)
+            cs = cell_style_t()
+            k = int(num(xml_attr(x, c, "fontId"))) + 1
+            if (k >= 1 .and. k <= size(fonts)) cs%font = fonts(k)
+            k = int(num(xml_attr(x, c, "fillId"))) + 1
+            if (k >= 1 .and. k <= size(fills)) cs%fill = fills(k)
+            k = int(num(xml_attr(x, c, "borderId"))) + 1
+            if (k >= 1 .and. k <= size(borders, 2)) cs%edge = borders(:, k)
+            cs%num_fmt = format_code(d, int(num(xml_attr(x, c, "numFmtId"))))
+            a = first(x, c, "alignment")
+            if (a > 0) then
+                select case (xml_attr(x, a, "horizontal"))
+                case ("left"); cs%h_align = HALIGN_LEFT
+                case ("center", "centerContinuous"); cs%h_align = HALIGN_CENTER
+                case ("right"); cs%h_align = HALIGN_RIGHT
+                case ("fill"); cs%h_align = HALIGN_FILL
+                case ("justify", "distributed"); cs%h_align = HALIGN_JUSTIFY
+                end select
+                select case (xml_attr(x, a, "vertical"))
+                case ("top"); cs%v_align = CELL_TOP
+                case ("center"); cs%v_align = CELL_CENTER
+                case ("bottom", ""); cs%v_align = CELL_BOTTOM
+                end select
+                cs%wrap = xml_attr(x, a, "wrapText") == "1" .or. xml_attr(x, a, "wrapText") == "true"
+                cs%indent = int(num(xml_attr(x, a, "indent")))
+                cs%rotation = int(num(xml_attr(x, a, "textRotation")))
+            else
+                cs%v_align = CELL_BOTTOM
+            end if
+            d%cell_styles = [d%cell_styles, cs]
+            c = next_el(x, c)
+        end do
+        if (size(d%cell_styles) == 0) d%cell_styles = [cell_style_t()]
+    contains
+        type(rprops_t) function font(f) result(rp)
+            integer, intent(in) :: f
+            integer :: e2
+            rp%size = 22
+            rp%bold = 0
+            rp%italic = 0
+            rp%color = 0
+            e2 = first(x, f, "sz")
+            if (e2 > 0) rp%size = nint(2 * num(xml_attr(x, e2, "val")))
+            if (first(x, f, "b") > 0) rp%bold = merge(0, 1, xml_attr(x, first(x, f, "b"), "val") == "0")
+            if (first(x, f, "i") > 0) rp%italic = merge(0, 1, xml_attr(x, first(x, f, "i"), "val") == "0")
+            if (first(x, f, "u") > 0) rp%underline = 1
+            if (first(x, f, "strike") > 0) rp%strike = 1
+            e2 = first(x, f, "name")
+            if (e2 > 0) rp%font = xml_attr(x, e2, "val")
+            e2 = first(x, f, "color")
+            if (e2 > 0) then
+                rp%color = colour(d, x, e2)
+                if (rp%color < 0) rp%color = 0
+            end if
+            e2 = first(x, f, "vertAlign")
+            if (e2 > 0) then
+                if (xml_attr(x, e2, "val") == "superscript") rp%valign = VALIGN_SUPER
+                if (xml_attr(x, e2, "val") == "subscript") rp%valign = VALIGN_SUB
+            end if
+        end function font
+
+        type(border_t) function edge(e2) result(b)
+            integer, intent(in) :: e2
+            character(len=:), allocatable :: v
+            b%style = BORDER_NONE
+            if (e2 <= 0) return
+            v = xml_attr(x, e2, "style")
+            select case (v)
+            case ("", "none"); b%style = BORDER_NONE
+            case ("double"); b%style = BORDER_DOUBLE
+                b%size = 4
+            case ("dotted", "hair"); b%style = BORDER_DOTTED
+                b%size = 2
+            case ("dashed", "mediumDashed", "dashDot", "mediumDashDot", "dashDotDot", "mediumDashDotDot", &
+                "slantDashDot")
+                b%style = BORDER_DASHED
+                b%size = merge(8, 4, v(1:min(6, len(v))) == "medium")
+            case ("medium"); b%style = BORDER_SINGLE
+                b%size = 8
+            case ("thick"); b%style = BORDER_SINGLE
+                b%size = 12
+            case default; b%style = BORDER_SINGLE
+                b%size = 4
+            end select
+            b%color = colour(d, x, first(x, e2, "color"))
+            if (b%color < 0) b%color = 0
+        end function edge
+    end subroutine read_styles
+
+    real function digit_width(family, half_points) result(px)
+        !! The maximum digit width in pixels at 96 dpi of the workbook's
+        !! default font, which column widths count in (Excel's values).
+        character(*), intent(in) :: family
+        integer, intent(in) :: half_points
+        real :: pt
+        pt = half_points / 2.0
+        select case (family)
+        case ("Calibri", "Aptos", "Aptos Narrow")
+            px = 7.0 * pt / 11.0
+        case ("Arial", "Helvetica")
+            px = 7.0 * pt / 10.0
+        case default
+            px = 7.0 * pt / 11.0
+        end select
+        px = real(nint(px))
+        if (px < 5.0) px = 5.0
+    end function digit_width
+
+    function format_code(d, id) result(code)
+        !! The format code of number format `id`: the workbook's own, else
+        !! Excel's built-in one.
+        type(xlsx_t), intent(in) :: d
+        integer, intent(in) :: id
+        character(len=64) :: code
+        integer :: k
+        do k = 1, size(d%fmt_ids)
+            if (d%fmt_ids(k) == id) then
+                code = d%fmt_codes(k)
+                return
+            end if
+        end do
+        select case (id)
+        case (1); code = "0"
+        case (2); code = "0.00"
+        case (3); code = "#,##0"
+        case (4); code = "#,##0.00"
+        case (9); code = "0%"
+        case (10); code = "0.00%"
+        case (11); code = "0.00E+00"
+        case (12); code = "# ?/?"
+        case (14); code = "dd.mm.yyyy"
+        case (15); code = "d-mmm-yy"
+        case (16); code = "d-mmm"
+        case (17); code = "mmm-yy"
+        case (18); code = "h:mm AM/PM"
+        case (19); code = "h:mm:ss AM/PM"
+        case (20); code = "h:mm"
+        case (21); code = "h:mm:ss"
+        case (22); code = "dd.mm.yyyy h:mm"
+        case (37); code = "#,##0 ;(#,##0)"
+        case (38); code = "#,##0 ;[Red](#,##0)"
+        case (39); code = "#,##0.00;(#,##0.00)"
+        case (40); code = "#,##0.00;[Red](#,##0.00)"
+        case (45); code = "mm:ss"
+        case (46); code = "[h]:mm:ss"
+        case (47); code = "mmss.0"
+        case (48); code = "##0.0E+0"
+        case (49); code = "@"
+        case default; code = "General"
+        end select
+    end function format_code
+
+    ! --- sheets --------------------------------------------------------------
+
+    subroutine read_sheet(d, name, title, hidden)
+        type(xlsx_t), intent(inout) :: d
+        character(*), intent(in) :: name, title
+        logical, intent(in) :: hidden
+        type(xml_doc_t) :: x
+        type(status_t) :: st
+        character(len=:), allocatable :: text, t, v
+        type(sheet_t) :: s
+        type(sheet_cell_t) :: cell
+        type(sheet_t), allocatable :: grown(:)
+        integer :: c, r, e, row, col, k, mn, mx, maxc, maxr, ps, rowstyle
+        real :: w
+        call package_part(d%pkg, name, text, st)
+        if (.not. st%ok()) return
+        call xml_parse(text, x, st)
+        if (.not. st%ok()) return
+        s%name = title
+        s%hidden = hidden
+        allocate (s%cells(64), s%merges(4, 0))
+        ! defaults: 8 characters and 5 px of padding, rounded up to 8 px
+        ! (Excel's 64 px of 8.43 characters), rows of 15 pt
+        s%default_width = 0.75 * 8.0 * ceiling((8.0 * d%digit + 5.0) / 8.0)
+        s%default_height = 15.0
+        e = first(x, x%root, "sheetFormatPr")
+        if (e > 0) then
+            if (xml_has_attr(x, e, "defaultRowHeight")) s%default_height = real(num(xml_attr(x, e, "defaultRowHeight")))
+            if (xml_has_attr(x, e, "baseColWidth")) s%default_width = 0.75 * 8.0 * &
+                ceiling((real(num(xml_attr(x, e, "baseColWidth"))) * d%digit + 5.0) / 8.0)
+            if (xml_has_attr(x, e, "defaultColWidth")) &
+                s%default_width = col_points(d, real(num(xml_attr(x, e, "defaultColWidth"))))
+        end if
+        ! the used extent first, to size the arrays
+        maxc = 1
+        maxr = 1
+        r = first(x, first(x, x%root, "sheetData"), "row")
+        do while (r > 0)
+            maxr = max(maxr, int(num(xml_attr(x, r, "r"))))
+            c = first(x, r, "c")
+            do while (c > 0)
+                call cell_ref(xml_attr(x, c, "r"), row, col)
+                maxc = max(maxc, col)
+                c = next_el(x, c)
+            end do
+            r = next_el(x, r)
+        end do
+        e = first(x, first(x, x%root, "cols"), "col")
+        do while (e > 0)
+            maxc = max(maxc, min(16384, int(num(xml_attr(x, e, "max")))))
+            e = next_el(x, e)
+        end do
+        maxc = min(maxc, 16384)
+        allocate (s%col_width(maxc), s%row_height(maxr), s%col_hidden(maxc), s%row_hidden(maxr))
+        s%col_width = 0
+        s%row_height = 0
+        s%col_hidden = .false.
+        s%row_hidden = .false.
+        e = first(x, first(x, x%root, "cols"), "col")
+        do while (e > 0)
+            mn = max(1, int(num(xml_attr(x, e, "min"))))
+            mx = min(maxc, int(num(xml_attr(x, e, "max"))))
+            w = col_points(d, real(num(xml_attr(x, e, "width"))))
+            do k = mn, mx
+                s%col_width(k) = w
+                s%col_hidden(k) = xml_attr(x, e, "hidden") == "1" .or. xml_attr(x, e, "hidden") == "true"
+            end do
+            e = next_el(x, e)
+        end do
+        r = first(x, first(x, x%root, "sheetData"), "row")
+        do while (r > 0)
+            row = int(num(xml_attr(x, r, "r")))
+            if (row >= 1 .and. row <= maxr) then
+                if (xml_has_attr(x, r, "ht")) s%row_height(row) = real(num(xml_attr(x, r, "ht")))
+                s%row_hidden(row) = xml_attr(x, r, "hidden") == "1" .or. xml_attr(x, r, "hidden") == "true"
+            end if
+            rowstyle = 0
+            if (xml_attr(x, r, "customFormat") == "1") rowstyle = int(num(xml_attr(x, r, "s"))) + 1
+            c = first(x, r, "c")
+            do while (c > 0)
+                cell = sheet_cell_t()
+                call cell_ref(xml_attr(x, c, "r"), cell%row, cell%col)
+                if (cell%row == 0) cell%row = row
+                cell%style = int(num(xml_attr(x, c, "s"))) + 1
+                if (.not. xml_has_attr(x, c, "s") .and. rowstyle > 0) cell%style = rowstyle
+                if (cell%style > size(d%cell_styles)) cell%style = 1
+                t = xml_attr(x, c, "t")
+                v = xml_content(x, first(x, c, "v"))
+                cell%formula = xml_content(x, first(x, c, "f"))
+                select case (t)
+                case ("s")
+                    k = int(num(v)) + 1
+                    cell%kind = CELL_STRING
+                    cell%text = ""
+                    if (k >= 1 .and. k <= size(d%strings)) cell%text = d%strings(k)%s
+                case ("inlineStr")
+                    cell%kind = CELL_STRING
+                    cell%text = rich_text(x, first(x, c, "is"))
+                case ("str")
+                    cell%kind = CELL_STRING
+                    cell%text = v
+                case ("b")
+                    cell%kind = CELL_BOOL
+                    cell%value = num(v)
+                    cell%text = merge("TRUE ", "FALSE", v == "1")
+                    cell%text = trim(cell%text)
+                case ("e")
+                    cell%kind = CELL_ERROR
+                    cell%text = v
+                case default
+                    if (len(v) > 0) then
+                        cell%kind = CELL_NUMBER
+                        cell%value = num(v)
+                        cell%text = excel_format(cell%value, trim(d%cell_styles(cell%style)%num_fmt), d%date1904)
+                    else
+                        cell%kind = CELL_EMPTY
+                        cell%text = ""
+                    end if
+                end select
+                if (cell%kind /= CELL_EMPTY .or. cell%style > 1) call sheet_add_cell(s, cell)
+                c = next_el(x, c)
+            end do
+            r = next_el(x, r)
+        end do
+        e = first(x, first(x, x%root, "mergeCells"), "mergeCell")
+        do while (e > 0)
+            call print_area(xml_attr(x, e, "ref"), s%area)
+            s%merges = reshape([s%merges, s%area], [4, size(s%merges, 2) + 1])
+            s%area = 0
+            e = next_el(x, e)
+        end do
+        e = first(x, x%root, "pageMargins")
+        if (e > 0) then
+            s%margins(1) = real(72 * num(xml_attr(x, e, "left")))
+            s%margins(2) = real(72 * num(xml_attr(x, e, "right")))
+            s%margins(3) = real(72 * num(xml_attr(x, e, "top")))
+            s%margins(4) = real(72 * num(xml_attr(x, e, "bottom")))
+            s%margins(5) = real(72 * num(xml_attr(x, e, "header")))
+            s%margins(6) = real(72 * num(xml_attr(x, e, "footer")))
+        end if
+        ps = first(x, x%root, "pageSetup")
+        if (ps > 0) then
+            s%landscape = xml_attr(x, ps, "orientation") == "landscape"
+            if (xml_has_attr(x, ps, "scale")) s%scale = int(num(xml_attr(x, ps, "scale")))
+            select case (int(num(xml_attr(x, ps, "paperSize"))))
+            case (1)
+                s%page_w = 612.0
+                s%page_h = 792.0
+            case (8)
+                s%page_w = 841.9
+                s%page_h = 1190.6
+            case default
+                s%page_w = 595.3
+                s%page_h = 841.9
+            end select
+            e = first(x, first(x, x%root, "sheetPr"), "pageSetUpPr")
+            if (e > 0) then
+                if (xml_attr(x, e, "fitToPage") == "1" .or. xml_attr(x, e, "fitToPage") == "true") then
+                    s%fit_width = 1
+                    s%fit_height = 1
+                    if (xml_has_attr(x, ps, "fitToWidth")) s%fit_width = int(num(xml_attr(x, ps, "fitToWidth")))
+                    if (xml_has_attr(x, ps, "fitToHeight")) s%fit_height = int(num(xml_attr(x, ps, "fitToHeight")))
+                end if
+            end if
+        end if
+        if (s%landscape) then
+            w = s%page_w
+            s%page_w = s%page_h
+            s%page_h = w
+        end if
+        e = first(x, x%root, "printOptions")
+        if (e > 0) then
+            s%gridlines = xml_attr(x, e, "gridLines") == "1" .or. xml_attr(x, e, "gridLines") == "true"
+            s%center_h = xml_attr(x, e, "horizontalCentered") == "1" .or. xml_attr(x, e, "horizontalCentered") == "true"
+            s%center_v = xml_attr(x, e, "verticalCentered") == "1" .or. xml_attr(x, e, "verticalCentered") == "true"
+        end if
+        allocate (grown(size(d%sheets) + 1))
+        grown(1:size(d%sheets)) = d%sheets
+        grown(size(grown)) = s
+        call move_alloc(grown, d%sheets)
+    end subroutine read_sheet
+
+    real function col_points(d, chars) result(pt)
+        !! A column width in characters as points: Excel's pixels at 96 dpi
+        !! (whole pixels of the maximum digit width, with padding) times 0.75.
+        type(xlsx_t), intent(in) :: d
+        real, intent(in) :: chars
+        real :: px
+        px = real(int(((256.0 * chars + int(128.0 / d%digit)) / 256.0) * d%digit))
+        pt = px * 0.75
+    end function col_points
+
+    subroutine cell_ref(ref, row, col)
+        !! "B12" as row 12, column 2; 0, 0 for none.
+        character(*), intent(in) :: ref
+        integer, intent(out) :: row, col
+        integer :: k, ch
+        row = 0
+        col = 0
+        do k = 1, len(ref)
+            ch = iachar(ref(k:k))
+            if (ch >= 65 .and. ch <= 90) then
+                col = col * 26 + ch - 64
+            else if (ch >= 97 .and. ch <= 122) then
+                col = col * 26 + ch - 96
+            else if (ch >= 48 .and. ch <= 57) then
+                row = row * 10 + ch - 48
+            end if
+        end do
+    end subroutine cell_ref
+
+    subroutine print_area(ref, area)
+        !! "Sheet1!$A$1:$D$20" or "A1:D20" as first row, column, last row, column.
+        character(*), intent(in) :: ref
+        integer, intent(out) :: area(4)
+        integer :: bang, colon
+        character(len=:), allocatable :: r
+        area = 0
+        r = ref
+        bang = index(r, "!", back=.true.)
+        if (bang > 0) r = r(bang + 1:)
+        if (index(r, ",") > 0) r = r(1:index(r, ",") - 1)
+        colon = index(r, ":")
+        if (colon == 0) then
+            call cell_ref(r, area(1), area(2))
+            area(3:4) = area(1:2)
+        else
+            call cell_ref(r(1:colon - 1), area(1), area(2))
+            call cell_ref(r(colon + 1:), area(3), area(4))
+        end if
+    end subroutine print_area
+
+    ! --- number formats ------------------------------------------------------
+
+    function excel_format(v, code0, date1904) result(s)
+        !! A number as format `code0` shows it: General, fixed decimals,
+        !! thousands separators, percentages, scientific, dates and times, and
+        !! literal text in quotes; the first section for positive numbers and
+        !! the second (else the first with a minus) for negative ones.
+        real(dp), intent(in) :: v
+        character(*), intent(in) :: code0
+        logical, intent(in) :: date1904
+        character(len=:), allocatable :: s, code
+        integer :: semi
+        code = code0
+        semi = section_end(code)
+        if (v < 0 .and. semi > 0) then
+            code = code(semi + 1:)
+            semi = section_end(code)
+            if (semi > 0) code = code(1:semi - 1)
+            s = section(abs(v), code, date1904)
+            return
+        end if
+        if (semi > 0) code = code(1:semi - 1)
+        if (v < 0) then
+            s = "-" // section(abs(v), code, date1904)
+        else
+            s = section(v, code, date1904)
+        end if
+    end function excel_format
+
+    integer function section_end(code) result(k)
+        !! The first ";" outside quotes, 0 if none.
+        character(*), intent(in) :: code
+        logical :: quoted
+        quoted = .false.
+        do k = 1, len(code)
+            if (code(k:k) == '"') quoted = .not. quoted
+            if (code(k:k) == ";" .and. .not. quoted) return
+        end do
+        k = 0
+    end function section_end
+
+    function section(v, code0, date1904) result(s)
+        real(dp), intent(in) :: v
+        character(*), intent(in) :: code0
+        logical, intent(in) :: date1904
+        character(len=:), allocatable :: s, code, pre, post
+        integer :: k, decimals, j
+        logical :: thousands, pct, quoted
+        real(dp) :: x
+        code = strip(code0)
+        if (code == "General" .or. code == "" .or. code == "@") then
+            s = general(v)
+            return
+        end if
+        if (is_date(code)) then
+            s = date_text(v, code, date1904)
+            return
+        end if
+        ! literal text before and after the number part
+        pre = ""
+        post = ""
+        k = 1
+        quoted = .false.
+        do while (k <= len(code))
+            if (index("0#?.,", code(k:k)) > 0 .and. .not. quoted) exit
+            if (code(k:k) == '"') then
+                quoted = .not. quoted
+            else if (code(k:k) == "\" .and. k < len(code)) then
+                pre = pre // code(k + 1:k + 1)
+                k = k + 1
+            else if (code(k:k) /= "_" .and. code(k:k) /= "*") then
+                pre = pre // code(k:k)
+            else
+                k = k + 1
+            end if
+            k = k + 1
+        end do
+        j = k
+        do while (j <= len(code))
+            if (index("0#?.,%E+-", code(j:j)) == 0) exit
+            j = j + 1
+        end do
+        post = literal(code(j:))
+        thousands = index(code(k:j - 1), ",") > 0
+        pct = index(code, "%") > 0
+        decimals = 0
+        if (index(code(k:j - 1), ".") > 0) decimals = count_zeros(code(k + index(code(k:j - 1), "."):j - 1))
+        x = v
+        if (pct) x = x * 100
+        if (index(code(k:j - 1), "E") > 0) then
+            s = pre // scientific(x, decimals) // post
+            return
+        end if
+        s = pre // fixed(x, decimals, thousands) // post
+        if (pct .and. index(post, "%") == 0) s = s // "%"
+    end function section
+
+    function strip(code) result(c)
+        !! A section without colours and conditions ([Red], [<100]).
+        character(*), intent(in) :: code
+        character(len=:), allocatable :: c
+        integer :: k, e
+        c = ""
+        k = 1
+        do while (k <= len(code))
+            if (code(k:k) == "[" .and. index(code(k:), "]") > 0) then
+                e = k + index(code(k:), "]") - 1
+                ! elapsed hours [h] stay
+                if (code(k + 1:e - 1) == "h" .or. code(k + 1:e - 1) == "hh" .or. code(k + 1:e - 1) == "mm" &
+                    .or. code(k + 1:e - 1) == "ss") then
+                    c = c // code(k + 1:e - 1)
+                end if
+                k = e + 1
+                cycle
+            end if
+            c = c // code(k:k)
+            k = k + 1
+        end do
+    end function strip
+
+    function literal(code) result(s)
+        character(*), intent(in) :: code
+        character(len=:), allocatable :: s
+        integer :: k
+        logical :: quoted
+        s = ""
+        quoted = .false.
+        k = 1
+        do while (k <= len(code))
+            if (code(k:k) == '"') then
+                quoted = .not. quoted
+            else if (quoted) then
+                s = s // code(k:k)
+            else if (code(k:k) == "\" .and. k < len(code)) then
+                s = s // code(k + 1:k + 1)
+                k = k + 1
+            else if (code(k:k) == "_" .or. code(k:k) == "*") then
+                k = k + 1
+                if (code(max(1, k - 1):max(1, k - 1)) == "_") s = s // " "
+            else
+                s = s // code(k:k)
+            end if
+            k = k + 1
+        end do
+    end function literal
+
+    integer function count_zeros(s) result(n)
+        character(*), intent(in) :: s
+        integer :: k
+        n = 0
+        do k = 1, len(s)
+            if (s(k:k) == "0" .or. s(k:k) == "#" .or. s(k:k) == "?") then
+                n = n + 1
+            else
+                exit
+            end if
+        end do
+    end function count_zeros
+
+    function fixed(x, decimals, thousands) result(s)
+        real(dp), intent(in) :: x
+        integer, intent(in) :: decimals
+        logical, intent(in) :: thousands
+        character(len=:), allocatable :: s, ip
+        character(len=64) :: b
+        character(len=16) :: f
+        integer :: dot, k, n
+        write (f, '(a, i0, a)') "(f0.", decimals, ")"
+        write (b, f) x
+        s = trim(adjustl(b))
+        if (decimals == 0 .and. s(len(s):len(s)) == ".") s = s(1:len(s) - 1)
+        if (len(s) > 0) then
+            if (s(1:1) == ".") s = "0" // s
+        end if
+        if (.not. thousands) return
+        dot = index(s, ".")
+        if (dot == 0) dot = len(s) + 1
+        ip = s(1:dot - 1)
+        n = 0
+        b = ""
+        do k = len(ip), 1, -1
+            if (n > 0 .and. mod(n, 3) == 0) b = "," // trim(b)
+            b = ip(k:k) // trim(b)
+            n = n + 1
+        end do
+        s = trim(b) // s(dot:)
+    end function fixed
+
+    function scientific(x, decimals) result(s)
+        real(dp), intent(in) :: x
+        integer, intent(in) :: decimals
+        character(len=:), allocatable :: s
+        character(len=64) :: b
+        character(len=16) :: f
+        integer :: ex
+        real(dp) :: m
+        if (x == 0) then
+            ex = 0
+        else
+            ex = floor(log10(abs(x)))
+        end if
+        m = x / 10.0_dp**ex
+        write (f, '(a, i0, a)') "(f0.", decimals, ")"
+        write (b, f) m
+        s = trim(adjustl(b))
+        if (s(1:1) == ".") s = "0" // s
+        if (decimals == 0 .and. s(len(s):len(s)) == ".") s = s(1:len(s) - 1)
+        write (b, '(sp, i3.2)') ex
+        s = s // "E" // trim(adjustl(b))
+    end function scientific
+
+    function general(v) result(s)
+        !! Excel's General format in a column of standard width: up to 11
+        !! characters, integers as they are, other numbers rounded to fit,
+        !! very large or small ones in scientific notation.
+        real(dp), intent(in) :: v
+        character(len=:), allocatable :: s
+        character(len=64) :: b
+        integer :: digits, intpart
+        real(dp) :: a
+        a = abs(v)
+        if (v == aint(v) .and. a < 1e11_dp) then
+            write (b, '(i0)') nint(v, int64)
+            s = trim(b)
+            return
+        end if
+        if (a >= 1e11_dp .or. (a < 1e-9_dp .and. a > 0)) then
+            s = scientific(v, 5)
+            do while (index(s, "0E") > 0 .and. index(s, ".") > 0 .and. index(s, ".0E") == 0)
+                s = s(1:index(s, "0E") - 1) // s(index(s, "0E") + 1:)
+            end do
+            s = replace(s, ".E", "E")
+            return
+        end if
+        intpart = 1
+        if (a >= 1) intpart = floor(log10(a)) + 1
+        digits = max(0, 10 - intpart - merge(1, 0, v < 0))
+        write (b, '(f0.' // itoa(digits) // ')') v
+        s = trim(adjustl(b))
+        if (index(s, ".") > 0) then
+            do while (s(len(s):len(s)) == "0")
+                s = s(1:len(s) - 1)
+            end do
+            if (s(len(s):len(s)) == ".") s = s(1:len(s) - 1)
+        end if
+        if (s(1:1) == ".") s = "0" // s
+        if (len(s) > 1) then
+            if (s(1:2) == "-.") s = "-0" // s(2:)
+        end if
+    end function general
+
+    function replace(s, a, b) result(t)
+        character(*), intent(in) :: s, a, b
+        character(len=:), allocatable :: t
+        integer :: k
+        t = s
+        k = index(t, a)
+        if (k > 0) t = t(1:k - 1) // b // t(k + len(a):)
+    end function replace
+
+    pure function itoa(v) result(s)
+        integer, intent(in) :: v
+        character(len=:), allocatable :: s
+        character(len=16) :: b
+        write (b, '(i0)') v
+        s = trim(b)
+    end function itoa
+
+    logical function is_date(code)
+        character(*), intent(in) :: code
+        integer :: k
+        logical :: quoted
+        is_date = .false.
+        quoted = .false.
+        do k = 1, len(code)
+            if (code(k:k) == '"') quoted = .not. quoted
+            if (quoted) cycle
+            if (index("dmyhs", code(k:k)) > 0 .or. index("DMYHS", code(k:k)) > 0) then
+                is_date = .true.
+                return
+            end if
+        end do
+    end function is_date
+
+    function date_text(v, code, date1904) result(s)
+        !! A serial date and time as format code shows it (d, dd, ddd, dddd, m,
+        !! mm, mmm, mmmm, yy, yyyy, h, hh, mm (minutes after h), ss, AM/PM).
+        real(dp), intent(in) :: v
+        character(*), intent(in) :: code
+        logical, intent(in) :: date1904
+        character(len=:), allocatable :: s
+        character(*), parameter :: MON(12) = [character(9) :: "January", "February", "March", "April", "May", &
+            "June", "July", "August", "September", "October", "November", "December"]
+        character(*), parameter :: DAY(7) = [character(9) :: "Sunday", "Monday", "Tuesday", "Wednesday", &
+            "Thursday", "Friday", "Saturday"]
+        integer :: y, mo, dd, hh, mi, ss, k, n, serial, wd
+        real(dp) :: frac
+        logical :: after_h, ampm, quoted
+        character :: ch
+        serial = int(v)
+        frac = v - serial
+        if (date1904) serial = serial + 1462
+        call civil(serial, y, mo, dd)
+        wd = mod(serial + 6, 7) + 1
+        ss = nint(frac * 86400.0_dp)
+        hh = ss / 3600
+        mi = mod(ss / 60, 60)
+        ss = mod(ss, 60)
+        ampm = index(code, "AM/PM") > 0 .or. index(code, "am/pm") > 0
+        s = ""
+        after_h = .false.
+        quoted = .false.
+        k = 1
+        do while (k <= len(code))
+            ch = code(k:k)
+            if (ch == '"') then
+                quoted = .not. quoted
+                k = k + 1
+                cycle
+            end if
+            if (quoted) then
+                s = s // ch
+                k = k + 1
+                cycle
+            end if
+            n = 1
+            do while (k + n <= len(code))
+                if (lower(code(k + n:k + n)) /= lower(ch)) exit
+                n = n + 1
+            end do
+            select case (lower(ch))
+            case ("y")
+                if (n >= 3) then
+                    s = s // itoa(y)
+                else
+                    s = s // pad(mod(y, 100))
+                end if
+            case ("m")
+                if (after_h .or. next_is_s(k + n)) then
+                    s = s // merge(pad(mi), itoa(mi) // "  ", n >= 2)
+                    s = trim(s)
+                    after_h = .false.
+                else if (n == 1) then
+                    s = s // itoa(mo)
+                else if (n == 2) then
+                    s = s // pad(mo)
+                else if (n == 3) then
+                    s = s // MON(mo)(1:3)
+                else
+                    s = s // trim(MON(mo))
+                end if
+            case ("d")
+                if (n == 1) then
+                    s = s // itoa(dd)
+                else if (n == 2) then
+                    s = s // pad(dd)
+                else if (n == 3) then
+                    s = s // DAY(wd)(1:3)
+                else
+                    s = s // trim(DAY(wd))
+                end if
+            case ("h")
+                if (ampm) then
+                    s = s // merge(pad(mod(hh + 11, 12) + 1), itoa(mod(hh + 11, 12) + 1) // "  ", n >= 2)
+                    s = trim(s)
+                else
+                    s = s // merge(pad(hh), itoa(hh) // "  ", n >= 2)
+                    s = trim(s)
+                end if
+                after_h = .true.
+            case ("s")
+                s = s // merge(pad(ss), itoa(ss) // "  ", n >= 2)
+                s = trim(s)
+            case ("a")
+                if (k + 4 <= len(code)) then
+                    if (lower(code(k:k + 4)) == "am/pm") then
+                        s = s // merge("PM", "AM", hh >= 12)
+                        k = k + 5
+                        cycle
+                    end if
+                end if
+                s = s // ch
+            case ("\")
+                if (k < len(code)) s = s // code(k + 1:k + 1)
+                k = k + 2
+                cycle
+            case ("_", "*")
+                k = k + 2
+                cycle
+            case default
+                s = s // repeat(ch, n)
+            end select
+            k = k + n
+        end do
+    contains
+        logical function next_is_s(j)
+            integer, intent(in) :: j
+            integer :: q
+            next_is_s = .false.
+            do q = j, len(code)
+                if (lower(code(q:q)) == "s") then
+                    next_is_s = .true.
+                    return
+                end if
+                if (index("dmyh", lower(code(q:q))) > 0) return
+            end do
+        end function next_is_s
+    end function date_text
+
+    pure function lower(c) result(l)
+        character, intent(in) :: c
+        character :: l
+        l = c
+        if (iachar(c) >= 65 .and. iachar(c) <= 90) l = achar(iachar(c) + 32)
+    end function lower
+
+    pure function pad(v) result(s)
+        integer, intent(in) :: v
+        character(len=2) :: s
+        write (s, '(i2.2)') v
+    end function pad
+
+    subroutine civil(serial, y, m, d)
+        !! Excel's serial day (1 = 1900-01-01, with its 29 February 1900) as
+        !! year, month and day.
+        integer, intent(in) :: serial
+        integer, intent(out) :: y, m, d
+        integer :: z, era, doe, yoe, doy, mp, n
+        n = serial
+        if (n >= 60) n = n - 1
+        ! days since 1970-01-01 of 1899-12-31 + n
+        z = n - 25568 + 719468
+        era = (z - merge(146096, 0, z < 0)) / 146097
+        doe = z - era * 146097
+        yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+        y = yoe + era * 400
+        doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        mp = (5 * doy + 2) / 153
+        d = doy - (153 * mp + 2) / 5 + 1
+        m = mp + merge(3, -9, mp < 10)
+        if (m <= 2) y = y + 1
+        if (serial == 60) then
+            y = 1900
+            m = 2
+            d = 29
+        end if
+    end subroutine civil
+
+end module ooxml_xlsx
