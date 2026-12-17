@@ -46,6 +46,7 @@ module ooxml_props
         integer :: spacing = UNSET       ! extra space after each character, twips
         integer :: position = UNSET      ! raised (lowered when negative), half points
         integer :: kern = UNSET          ! kerning from this size on, half points (0 none)
+        integer :: scale = UNSET         ! width of the characters, percent (w:w)
         ! right-to-left text (w:rtl) and the complex-script font, size, bold
         ! and italic that it and Arabic or Hebrew characters take
         integer :: rtl = UNSET, size_cs = UNSET, bold_cs = UNSET, italic_cs = UNSET
@@ -118,6 +119,7 @@ contains
         r%spacing = pick(base%spacing, over%spacing)
         r%position = pick(base%position, over%position)
         r%kern = pick(base%kern, over%kern)
+        r%scale = pick(base%scale, over%scale)
         r%rtl = pick(base%rtl, over%rtl)
         r%size_cs = pick(base%size_cs, over%size_cs)
         r%bold_cs = pick(base%bold_cs, over%bold_cs)
@@ -437,6 +439,7 @@ contains
         r%spacing = twips(doc, xml_child(doc, rpr, w, "spacing"), "val")
         r%position = twips(doc, xml_child(doc, rpr, w, "position"), "val")
         r%kern = twips(doc, xml_child(doc, rpr, w, "kern"), "val")
+        r%scale = twips(doc, xml_child(doc, rpr, w, "w"), "val")
         c = xml_child(doc, rpr, w, "vertAlign")
         if (c > 0) then
             v = xml_attr(doc, c, "val")
