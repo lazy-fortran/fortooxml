@@ -8,6 +8,7 @@ program test_fortooxml
     use iso_fortran_env, only: int8, int64
     use fortstd, only: status_t, write_file, read_file, utf8_encode
     use fortooxml
+    use fortmath_list, only: NOAD_FRAC, NOAD_OP, FIELD_LIST
     use ooxml_sample, only: docx_sample
     implicit none
     integer :: failures, checked
@@ -543,11 +544,11 @@ contains
             docx_para_text(d, d%blocks(d%comments(1)%blocks(1))%index) == "Why?", "the comment's author and text")
         associate (r => d%runs(d%paras(body(8))%first_run))
             call check(r%kind == RUN_MATH .and. r%display .and. r%text == "ab", "a display equation")
-            call check(d%math%nodes(d%math%nodes(r%math)%kids(1))%kind == M_FRAC, "its fraction")
+            call check(d%math%noads(r%math)%kind == NOAD_FRAC, "its fraction")
         end associate
         associate (r => d%runs(d%paras(body(9))%first_run + 1))
             call check(r%kind == RUN_MATH .and. .not. r%display .and. r%text == "x2", "an inline equation")
-            call check(d%math%nodes(d%math%nodes(r%math)%kids(1))%kind == M_SUP, "its superscript")
+            call check(d%math%noads(r%math)%sup%kind == FIELD_LIST, "its superscript")
         end associate
         call check(d%paras(body(10))%pp%auto_before == 1 .and. d%paras(body(10))%pp%auto_after == 1 .and. &
             .not. d%no_html_spacing, "HTML's automatic spacing")
@@ -1054,13 +1055,15 @@ contains
         call check(st%ok(), "a sum and an integral open")
         if (.not. st%ok()) return
         root = d%runs(d%paras(1)%first_run)%math
-        associate (sum => d%math%nodes(d%math%nodes(root)%kids(1)), int => d%math%nodes(d%math%nodes(root)%kids(2)))
-            call check(sum%below .and. sum%lim_auto .and. .not. int%below .and. int%lim_auto, &
+        ! the sum, its summand, the integral, its integrand, then F and G
+        associate (sum => d%math%noads(root), int => d%math%noads(d%math%noads(d%math%noads(root)%next)%next))
+            call check(sum%kind == NOAD_OP .and. sum%limits .and. int%kind == NOAD_OP .and. .not. int%limits, &
                 "limits under a sum, beside an integral, by default")
-        end associate
-        associate (run => d%math%nodes(d%math%nodes(root)%kids(3)))
-            call check(run%script == "double-struck" .and. run%normal .and. run%plain, &
-                "a run's math alphabet and normal text")
+            associate (run => d%math%noads(int%next)%next)
+                call check(run > 0, "the run after the integral")
+                if (run > 0) call check(d%math%noads(run)%text_run .and. d%math%noads(run)%nucleus%text == "F G", &
+                    "a run's normal text, one text run with its space")
+            end associate
         end associate
     end subroutine check_nary_limits
 
