@@ -22,6 +22,9 @@ module ooxml_math
         logical :: plain = .false.              ! M_TEXT upright (m:sty p, m:nor)
         logical :: bold = .false.
         logical :: below = .false.              ! limits under/over (nary undOvr), bar/group below
+        ! nary without m:limLoc: Word's default, under and over for sums and
+        ! products in display equations, beside integrals and in text
+        logical :: lim_auto = .false.
         logical :: hide = .false.               ! radical without degree, nary without sub/sup
         logical :: no_bar = .false., linear = .false.   ! fractions
         integer :: rows = 0, cols = 0            ! M_MATRIX, M_EQARR
@@ -142,6 +145,10 @@ contains
             mt%nodes(k)%text = prop(x, pr, "chr")
             if (len(mt%nodes(k)%text) == 0) mt%nodes(k)%text = achar(226) // achar(136) // achar(171)
             mt%nodes(k)%below = prop(x, pr, "limLoc") == "undOvr"
+            if (len(prop(x, pr, "limLoc")) == 0) then
+                mt%nodes(k)%lim_auto = .true.
+                mt%nodes(k)%below = .not. integral(mt%nodes(k)%text)
+            end if
             mt%nodes(k)%hide = prop(x, pr, "subHide") == "1" .and. prop(x, pr, "supHide") == "1"
             call arg(k, "e")
             call arg(k, "sub")
@@ -258,6 +265,14 @@ contains
         end do
         k = 0
     end function child
+
+    logical function integral(chr)
+        !! The integral signs (U+222B to U+2233), whose limits Word sets beside them.
+        character(*), intent(in) :: chr
+        integral = .false.
+        if (len(chr) /= 3) return
+        integral = chr(1:2) == achar(226) // achar(136) .and. iachar(chr(3:3)) >= 171 .and. iachar(chr(3:3)) <= 179
+    end function integral
 
     function prop(x, pr, name) result(v)
         !! The m:val of property `name` of properties element pr ("" if none).

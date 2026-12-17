@@ -28,6 +28,7 @@ program test_fortooxml
     call check_binding()
     call check_vml_and_breaks()
     call check_toc_links()
+    call check_nary_limits()
     call check_helpy()
     write (*, '(a, i0, a, i0, a)') "fortooxml: ", checked, " checks, ", failures, " failures"
     if (failures > 0) error stop 1
@@ -983,6 +984,48 @@ contains
             call check(r%crop(1) == 25000, "a VML picture's crop")
         end associate
     end subroutine check_vml_and_breaks
+
+    subroutine check_nary_limits()
+        !! Without m:limLoc, a sum's limits go under and over it, an
+        !! integral's beside it (Word's naryLim and intLim defaults).
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSW = 'xmlns:w="http://schemas.openxmlformats.org/' // &
+            'wordprocessingml/2006/main"'
+        character(*), parameter :: NSM = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/' // &
+            'relationships/'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(docx_t) :: d
+        type(status_t) :: st
+        integer :: root
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' // &
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.' // &
+            'relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' // &
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.' // &
+            'openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '<Relationship Id="rId1" Type="' // RELS // 'officeDocument" Target="word/document.xml"/>' // &
+            '</Relationships>'))
+        call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // NSW // &
+            ' ' // NSM // '><w:body><w:p><m:oMathPara><m:oMath><m:nary><m:naryPr><m:chr m:val="' // &
+            achar(226) // achar(136) // achar(145) // '"/></m:naryPr><m:sub><m:r><m:t>i</m:t></m:r></m:sub>' // &
+            '<m:sup/><m:e><m:r><m:t>x</m:t></m:r></m:e></m:nary><m:nary><m:sub><m:r><m:t>0</m:t></m:r>' // &
+            '</m:sub><m:sup/><m:e><m:r><m:t>y</m:t></m:r></m:e></m:nary></m:oMath></m:oMathPara></w:p>' // &
+            '</w:body></w:document>'))
+        call zip_finish(z, bytes)
+        call docx_open(bytes, d, st)
+        call check(st%ok(), "a sum and an integral open")
+        if (.not. st%ok()) return
+        root = d%runs(d%paras(1)%first_run)%math
+        associate (sum => d%math%nodes(d%math%nodes(root)%kids(1)), int => d%math%nodes(d%math%nodes(root)%kids(2)))
+            call check(sum%below .and. sum%lim_auto .and. .not. int%below .and. int%lim_auto, &
+                "limits under a sum, beside an integral, by default")
+        end associate
+    end subroutine check_nary_limits
 
     subroutine check_toc_links()
         !! Hyperlinks of a table of contents (paragraph style "toc 1") show
