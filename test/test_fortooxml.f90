@@ -27,6 +27,7 @@ program test_fortooxml
     call check_tables_pictures()
     call check_binding()
     call check_vml_and_breaks()
+    call check_toc_links()
     call check_helpy()
     write (*, '(a, i0, a, i0, a)') "fortooxml: ", checked, " checks, ", failures, " failures"
     if (failures > 0) error stop 1
@@ -977,6 +978,51 @@ contains
             call check(r%crop(1) == 25000, "a VML picture's crop")
         end associate
     end subroutine check_vml_and_breaks
+
+    subroutine check_toc_links()
+        !! Hyperlinks of a table of contents (paragraph style "toc 1") show
+        !! without the Hyperlink character style, as in Word; others with it.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSW = 'xmlns:w="http://schemas.openxmlformats.org/' // &
+            'wordprocessingml/2006/main"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/' // &
+            'relationships/'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(docx_t) :: d
+        type(status_t) :: st
+        character(len=:), allocatable :: link
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' // &
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.' // &
+            'relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' // &
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.' // &
+            'openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '<Relationship Id="rId1" Type="' // RELS // 'officeDocument" Target="word/document.xml"/>' // &
+            '</Relationships>'))
+        call zip_add(z, "word/_rels/document.xml.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '<Relationship Id="rId1" Type="' // RELS // 'styles" Target="styles.xml"/></Relationships>'))
+        call zip_add(z, "word/styles.xml", str_to_bytes('<?xml version="1.0"?><w:styles ' // NSW // '>' // &
+            '<w:style w:type="paragraph" w:styleId="Verzeichnis1"><w:name w:val="toc 1"/></w:style>' // &
+            '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr>' // &
+            '<w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style></w:styles>'))
+        link = '<w:hyperlink w:anchor="a"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>x</w:t>' // &
+            '</w:r></w:hyperlink>'
+        call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // NSW // &
+            '><w:body><w:p><w:pPr><w:pStyle w:val="Verzeichnis1"/></w:pPr>' // link // '</w:p>' // &
+            '<w:p>' // link // '</w:p></w:body></w:document>'))
+        call zip_finish(z, bytes)
+        call docx_open(bytes, d, st)
+        call check(st%ok(), "a table of contents opens")
+        if (.not. st%ok()) return
+        call check(d%runs(d%paras(1)%first_run)%rp%color == UNSET .and. &
+            d%runs(d%paras(2)%first_run)%rp%color == int(z'0563C1'), &
+            "contents entries without the Hyperlink style, other links with it")
+    end subroutine check_toc_links
 
     function item(num, level) result(x)
         integer, intent(in) :: num, level

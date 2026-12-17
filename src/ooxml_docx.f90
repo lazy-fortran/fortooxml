@@ -309,6 +309,9 @@ module ooxml_docx
         character(len=12) :: field_kind = ""
         logical :: field_result = .false.
         integer :: field_checkbox = -1      ! a form checkbox field: 0 clear, 1 checked
+        ! the paragraph being read is an entry of a table of contents (style
+        ! "toc N"), whose hyperlinks Word shows without the Hyperlink style
+        logical :: toc_entry = .false.
     end type docx_t
 
     public :: docx_open, docx_open_file, docx_load, docx_para_text, docx_body_paras, docx_font, rel_target, &
@@ -1199,7 +1202,7 @@ contains
         type(para_t), allocatable :: grown(:)
         type(pprops_t) :: direct, styled
         type(rprops_t) :: srp
-        integer :: ppr, k, num, abs, sect, field_depth, field_hidden
+        integer :: ppr, k, num, abs, sect, field_depth, field_hidden, e
         character(len=:), allocatable :: link
         if (d%n_paras == size(d%paras)) then
             allocate (grown(2 * d%n_paras))
@@ -1247,7 +1250,11 @@ contains
         link = ""
         field_depth = 0
         field_hidden = 0
+        d%toc_entry = .false.
+        e = style_of(d, d%paras(k)%pp%style, "paragraph")
+        if (e > 0) d%toc_entry = index(ascii_lower(trim(d%styles(e)%name)), "toc ") == 1
         call parse_inline(d, part, p, srp, link, field_depth, field_hidden)
+        d%toc_entry = .false.
         d%paras(k)%n_runs = d%n_runs - d%paras(k)%first_run + 1
         call add_block(d, BLOCK_PARA, k, list)
         call read_boxes(d, d%paras(k)%first_run, d%n_runs)
@@ -1429,7 +1436,10 @@ contains
         end associate
         crp = rprops_t()
         s = style_of(d, direct%style, "character")
-        if (len_trim(direct%style) > 0) call style_chain(d, s, crp, unused, 0)
+        if (d%toc_entry .and. s > 0) then
+            if (ascii_lower(trim(d%styles(s)%name)) == "hyperlink") s = 0
+        end if
+        if (len_trim(direct%style) > 0 .and. s > 0) call style_chain(d, s, crp, unused, 0)
         rp = merge_r(merge_r(base, crp), direct)
         call resolve_font(d, rp)
         c = d%parts(part)%xml%nodes(r)%first
@@ -2376,6 +2386,16 @@ contains
             s = itoa(d%notes(k)%number)
         end if
     end function note_label
+
+    pure function ascii_lower(s) result(t)
+        character(*), intent(in) :: s
+        character(len=len(s)) :: t
+        integer :: i
+        t = s
+        do i = 1, len(s)
+            if (s(i:i) >= "A" .and. s(i:i) <= "Z") t(i:i) = achar(iachar(s(i:i)) + 32)
+        end do
+    end function ascii_lower
 
     function lower_roman(n) result(r)
         integer, intent(in) :: n
