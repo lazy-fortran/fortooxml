@@ -280,6 +280,8 @@ module ooxml_docx
         ! The font table: names with their alternative name and family class
         ! ("roman", "swiss", "modern", "script", "decorative", "auto").
         character(len=64), allocatable :: font_names(:), font_alts(:), font_classes(:)
+        ! with a Unicode and code page signature, with a PANOSE number not 0
+        logical, allocatable :: font_sigs(:), font_panose(:)
         integer :: w = 0, mc = 0, footnote_count = 0
         type(note_t), allocatable :: notes(:)
         integer :: n_notes = 0
@@ -523,7 +525,7 @@ contains
         character(len=:), allocatable :: name, text
         type(status_t) :: st
         integer :: c, e, n, w
-        allocate (d%font_names(0), d%font_alts(0), d%font_classes(0))
+        allocate (d%font_names(0), d%font_alts(0), d%font_classes(0), d%font_sigs(0), d%font_panose(0))
         name = rel_target(d, 1, "", REL_FONT_TABLE)
         if (len(name) == 0) return
         call package_part(d%pkg, name, text, st)
@@ -538,8 +540,8 @@ contains
             if (xml_is(x, c, w, "font")) n = n + 1
             c = xml_next(x, c)
         end do
-        deallocate (d%font_names, d%font_alts, d%font_classes)
-        allocate (d%font_names(n), d%font_alts(n), d%font_classes(n))
+        deallocate (d%font_names, d%font_alts, d%font_classes, d%font_sigs, d%font_panose)
+        allocate (d%font_names(n), d%font_alts(n), d%font_classes(n), d%font_sigs(n), d%font_panose(n))
         n = 0
         c = x%nodes(x%root)%first
         do while (c > 0)
@@ -552,37 +554,42 @@ contains
                 if (e > 0) d%font_alts(n) = xml_attr(x, e, "val")
                 e = xml_child(x, c, w, "family")
                 if (e > 0) d%font_classes(n) = xml_attr(x, e, "val")
+                d%font_sigs(n) = xml_child(x, c, w, "sig") > 0
+                e = xml_child(x, c, w, "panose1")
+                d%font_panose(n) = .false.
+                if (e > 0) d%font_panose(n) = verify(xml_attr(x, e, "val"), "0") > 0
             end if
             c = xml_next(x, c)
         end do
     end subroutine load_font_table
 
     function docx_font_alternative(d, family) result(alt)
-        !! What Word draws when `family` is not installed: the font table's
-        !! alternative name, else the standard font of its family class (the
-        !! document's own font for script and decorative ones), else "".
+        !! What Word 2024 draws when `family` is not installed: the font
+        !! table's alternative name; the document's own font for script and
+        !! decorative fonts; Calibri for a font of no class with a signature
+        !! or a PANOSE number; else Cambria, also for roman, swiss and modern
+        !! ones. (Word matches some signatures with other fonts, such as
+        !! Helvetica Neue's with Sylfaen.)
         type(docx_t), intent(in) :: d
         character(*), intent(in) :: family
         character(len=:), allocatable :: alt
         integer :: k
-        alt = ""
+        alt = "Cambria"
         if (.not. allocated(d%font_names)) return
         do k = 1, size(d%font_names)
             if (trim(d%font_names(k)) /= family) cycle
             alt = trim(d%font_alts(k))
             if (len(alt) > 0) return
             select case (trim(d%font_classes(k)))
-            case ("roman")
-                alt = "Times New Roman"
-            case ("swiss")
-                alt = "Arial"
-            case ("modern")
-                alt = "Courier New"
             case ("script", "decorative")
                 ! no standard font of the class: the document's own font
                 alt = trim(d%default_rp%font)
                 if (len(alt) == 0) alt = trim(d%minor_font)
                 if (len(alt) == 0) alt = "Calibri"
+            case ("auto", "")
+                alt = merge("Calibri", "Cambria", d%font_sigs(k) .or. d%font_panose(k))
+            case default
+                alt = "Cambria"
             end select
             return
         end do
