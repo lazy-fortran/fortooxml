@@ -2496,6 +2496,7 @@ contains
         type(cond_t) :: cond(N_COND)
         logical :: look(6)
         integer :: tblpr, e, c, r, nr, nc, s, bands(2)
+        integer, allocatable :: rows(:)
         character(len=:), allocatable :: v
         associate (x => d%parts(part)%xml)
             tblpr = xml_child(x, tbl, d%w, "tblPr")
@@ -2566,22 +2567,11 @@ contains
                 end if
                 c = xml_next(x, c)
             end do
-            nr = 0
-            r = xml_child(x, tbl, d%w, "tr")
-            do while (r > 0)
-                if (xml_is(x, r, d%w, "tr")) nr = nr + 1
-                r = xml_next(x, r)
-            end do
+            rows = wrapped_children(x, tbl, d%w, "tr")
         end associate
-        allocate (t%rows(nr))
-        nr = 0
-        r = xml_child(d%parts(part)%xml, tbl, d%w, "tr")
-        do while (r > 0)
-            if (xml_is(d%parts(part)%xml, r, d%w, "tr")) then
-                nr = nr + 1
-                call parse_row(d, part, r, t%rows(nr), trp, tpp)
-            end if
-            r = xml_next(d%parts(part)%xml, r)
+        allocate (t%rows(size(rows)))
+        do nr = 1, size(rows)
+            call parse_row(d, part, rows(nr), t%rows(nr), trp, tpp)
         end do
         call resolve_cells(d, part, t, cond, look, bands, trp, tpp)
         if (d%n_tables == size(d%tables)) then
@@ -2775,6 +2765,7 @@ contains
         type(rprops_t), intent(in) :: trp
         type(pprops_t), intent(in) :: tpp
         integer :: trpr, e, c, n, tcpr, col
+        integer, allocatable :: cells(:)
         character(len=:), allocatable :: v
         associate (x => d%parts(part)%xml)
             row%node = tr
@@ -2787,19 +2778,12 @@ contains
             row%header = on_off(x, xml_child(x, trpr, d%w, "tblHeader")) == 1
             row%cant_split = on_off(x, xml_child(x, trpr, d%w, "cantSplit")) == 1
             col = 1 + max(0, twips(x, xml_child(x, trpr, d%w, "gridBefore"), "val"))
-            n = 0
-            c = xml_child(x, tr, d%w, "tc")
-            do while (c > 0)
-                if (xml_is(x, c, d%w, "tc")) n = n + 1
-                c = xml_next(x, c)
-            end do
+            cells = wrapped_children(x, tr, d%w, "tc")
         end associate
-        allocate (row%cells(n))
-        n = 0
-        c = xml_child(d%parts(part)%xml, tr, d%w, "tc")
-        do while (c > 0)
-            if (xml_is(d%parts(part)%xml, c, d%w, "tc")) then
-                n = n + 1
+        allocate (row%cells(size(cells)))
+        do n = 1, size(cells)
+            c = cells(n)
+            block
                 associate (x => d%parts(part)%xml, cell => row%cells(n))
                     cell%node = c
                     cell%col = col
@@ -2818,10 +2802,33 @@ contains
                     cell%tc = read_tcprops(x, tcpr, d%w, "tcBorders", "tcMar")
                     col = col + cell%span
                 end associate
-            end if
-            c = xml_next(d%parts(part)%xml, c)
+            end block
         end do
     end subroutine parse_row
+
+    recursive function wrapped_children(x, parent, w, name) result(list)
+        !! The child elements `name` of `parent`, also those inside content
+        !! controls (w:sdt/w:sdtContent) and custom XML (w:customXml) there.
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: parent, w
+        character(*), intent(in) :: name
+        integer, allocatable :: list(:)
+        integer :: c
+        allocate (list(0))
+        c = x%nodes(parent)%first
+        do while (c > 0)
+            if (x%nodes(c)%kind == XML_ELEMENT) then
+                if (xml_is(x, c, w, name)) then
+                    list = [list, c]
+                else if (xml_is(x, c, w, "sdt")) then
+                    list = [list, wrapped_children(x, xml_child(x, c, w, "sdtContent"), w, name)]
+                else if (xml_is(x, c, w, "customXml") .or. xml_is(x, c, w, "sdtContent")) then
+                    list = [list, wrapped_children(x, c, w, name)]
+                end if
+            end if
+            c = x%nodes(c)%next
+        end do
+    end function wrapped_children
 
     ! --- queries ------------------------------------------------------------
 
