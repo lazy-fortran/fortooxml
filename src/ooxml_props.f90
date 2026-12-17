@@ -44,6 +44,7 @@ module ooxml_props
         integer :: highlight = UNSET     ! 0xRRGGBB, -1 none
         integer :: shade = UNSET         ! w:shd fill, 0xRRGGBB, -1 none
         integer :: spacing = UNSET       ! extra space after each character, twips
+        integer :: position = UNSET      ! raised (lowered when negative), half points
         integer :: valign = UNSET
         ! East Asian language Chinese, Japanese or Korean (w:lang w:eastAsia),
         ! and an East Asian font set (w:rFonts w:eastAsia or w:eastAsiaTheme):
@@ -52,6 +53,9 @@ module ooxml_props
         character(len=16) :: lang = ""      ! w:lang w:val, as "de-AT", "" unset
         character(len=64) :: font = ""      ! family, "" unset
         character(len=16) :: font_theme = ""
+        ! the font of East Asian characters (w:eastAsia, w:eastAsiaTheme)
+        character(len=64) :: font_ea = ""
+        character(len=16) :: font_ea_theme = ""
         character(len=64) :: style = ""
     end type rprops_t
 
@@ -101,9 +105,17 @@ contains
         r%highlight = pick(base%highlight, over%highlight)
         r%shade = pick(base%shade, over%shade)
         r%spacing = pick(base%spacing, over%spacing)
+        r%position = pick(base%position, over%position)
         r%valign = pick(base%valign, over%valign)
         r%cjk_lang = pick(base%cjk_lang, over%cjk_lang)
         r%cjk_font = pick(base%cjk_font, over%cjk_font)
+        if (len_trim(over%font_ea) > 0) then
+            r%font_ea = over%font_ea
+            r%font_ea_theme = ""
+        else if (len_trim(over%font_ea_theme) > 0) then
+            r%font_ea = ""
+            r%font_ea_theme = over%font_ea_theme
+        end if
         if (len_trim(over%font) > 0) then
             r%font = over%font
             r%font_theme = ""
@@ -372,6 +384,7 @@ contains
         c = xml_child(doc, rpr, w, "shd")
         if (c > 0) r%shade = hex_color(xml_attr(doc, c, "fill"))
         r%spacing = twips(doc, xml_child(doc, rpr, w, "spacing"), "val")
+        r%position = twips(doc, xml_child(doc, rpr, w, "position"), "val")
         c = xml_child(doc, rpr, w, "vertAlign")
         if (c > 0) then
             v = xml_attr(doc, c, "val")
@@ -387,6 +400,8 @@ contains
                 r%font_theme = xml_attr(doc, c, "hAnsiTheme")
             if (xml_has_attr(doc, c, "eastAsia") .or. xml_has_attr(doc, c, "eastAsiaTheme")) &
                 r%cjk_font = 1
+            r%font_ea = xml_attr(doc, c, "eastAsia")
+            if (len_trim(r%font_ea) == 0) r%font_ea_theme = xml_attr(doc, c, "eastAsiaTheme")
         end if
         c = xml_child(doc, rpr, w, "lang")
         if (c > 0) then
