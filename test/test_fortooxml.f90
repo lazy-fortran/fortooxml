@@ -248,7 +248,8 @@ contains
             '><w:font w:name="Times Roman"><w:altName w:val="Times New Roman"/><w:family ' // &
             'w:val="roman"/></w:font><w:font w:name="Helv"><w:family w:val="swiss"/></w:font>' // &
             '<w:font w:name="Vivaldi"><w:family w:val="script"/></w:font>' // &
-            '</w:fonts>'))
+            '<w:font w:name="CMR10"><w:family w:val="auto"/><w:sig w:usb0="3" w:csb0="1"/></w:font>' // &
+            '<w:font w:name="Charter"><w:family w:val="roman"/></w:font></w:fonts>'))
         call zip_add(z, "word/styles.xml", str_to_bytes('<?xml version="1.0"?><w:styles ' // NSW // '>' // &
             '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:eastAsiaTheme="minorEastAsia"/>' // &
             '<w:lang w:val="en-US" w:eastAsia="zh-CN"/></w:rPr></w:rPrDefault></w:docDefaults>' // &
@@ -367,10 +368,12 @@ contains
         call check(d%default_tab == 720, "default tab stops every half inch without settings")
         if (size(d%sections) == 2) call check(d%sections(2)%title_page .and. &
             .not. d%sections(1)%title_page, "title page of a section")
+        ! Word 2024 draws missing fonts of no alternative in Cambria, those of
+        ! no class with a signature in Calibri
         call check(docx_font_alternative(d, "Times Roman") == "Times New Roman" .and. &
-            docx_font_alternative(d, "Helv") == "Arial" .and. docx_font_alternative(d, "Other") == "" .and. &
-            docx_font_alternative(d, "Vivaldi") == "Calibri", &
-            "font alternatives from the font table")
+            docx_font_alternative(d, "Helv") == "Arial" .and. docx_font_alternative(d, "Other") == "Cambria" .and. &
+            docx_font_alternative(d, "Vivaldi") == "Calibri" .and. docx_font_alternative(d, "CMR10") == "Calibri" &
+            .and. docx_font_alternative(d, "Charter") == "Cambria", "font alternatives from the font table")
         k = body_para_from_end(d, 2)
         call check(d%n_notes == 1, "one note referenced")
         if (d%n_notes == 1) then
