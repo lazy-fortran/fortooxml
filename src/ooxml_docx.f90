@@ -2913,11 +2913,13 @@ contains
     end function docx_body_paras
 
     function docx_font(d, rp) result(family)
-        !! Family of a run's font, theme fonts resolved.
+        !! Family of a run's font, theme fonts resolved (also for properties
+        !! not resolved at parsing, such as a paragraph mark's).
         type(docx_t), intent(in) :: d
         type(rprops_t), intent(in) :: rp
         character(len=:), allocatable :: family
         family = trim(rp%font)
+        if (len(family) == 0 .and. rp%font_theme(1:5) == "major") family = trim(d%major_font)
         if (len(family) == 0) family = trim(d%minor_font)
     end function docx_font
 
