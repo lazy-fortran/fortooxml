@@ -559,7 +559,8 @@ contains
 
     function docx_font_alternative(d, family) result(alt)
         !! What Word draws when `family` is not installed: the font table's
-        !! alternative name, else the standard font of its family class, else "".
+        !! alternative name, else the standard font of its family class (the
+        !! document's own font for script and decorative ones), else "".
         type(docx_t), intent(in) :: d
         character(*), intent(in) :: family
         character(len=:), allocatable :: alt
@@ -577,6 +578,11 @@ contains
                 alt = "Arial"
             case ("modern")
                 alt = "Courier New"
+            case ("script", "decorative")
+                ! no standard font of the class: the document's own font
+                alt = trim(d%default_rp%font)
+                if (len(alt) == 0) alt = trim(d%minor_font)
+                if (len(alt) == 0) alt = "Calibri"
             end select
             return
         end do
