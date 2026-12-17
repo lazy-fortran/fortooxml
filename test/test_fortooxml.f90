@@ -133,6 +133,7 @@ contains
         call check(d%paras(h1)%level == 0, "heading level from outlineLvl of the style")
         call check(d%runs(d%paras(h1)%first_run)%rp%size == 32, "heading size from its style")
         call check(trim(d%runs(d%paras(h1)%first_run)%rp%font) == "Caladea", "major theme font")
+        call check(docx_font(d, d%paras(h1)%mark) == "Caladea", "the paragraph mark in the major theme font")
         call check(d%runs(d%paras(h1)%first_run)%rp%color == int(z'2F5496'), "style colour")
         k = body(2)
         call check(docx_para_text(d, k) == "The field is strong and steady, see the report.", &
