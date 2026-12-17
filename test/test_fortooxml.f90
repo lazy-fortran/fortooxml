@@ -140,6 +140,12 @@ contains
             d%runs(d%paras(k)%first_run + 3)%rp%color == int(z'C00000'), "direct italic and colour")
         call check(trim(d%runs(d%paras(k)%first_run)%rp%font) == "Carlito" .and. &
             d%runs(d%paras(k)%first_run)%rp%size == 22, "defaults: minor theme font, 11 pt")
+        d%lang_ea = "ja-JP"
+        call check(docx_font_ea(d, d%runs(d%paras(k)%first_run)%rp) == "Yu Mincho", &
+            "East Asian characters in the theme's font of the language's script")
+        d%lang_ea = "ko-KR"
+        call check(docx_font_ea(d, d%runs(d%paras(k)%first_run)%rp) == "Batang", &
+            "else in Windows' standard font of the language")
         call check(d%runs(d%paras(k)%first_run + 5)%link == "https://example.org/" .and. &
             d%runs(d%paras(k)%first_run + 5)%rp%underline == 1, "hyperlink target and style")
         call check(d%paras(k)%pp%space_after == 160 .and. d%paras(k)%pp%line == 259, &
@@ -889,7 +895,8 @@ contains
             '<Relationship Id="rId2" Type="' // RELS // 'settings" Target="settings.xml"/>' // &
             '</Relationships>'))
         call zip_add(z, "word/settings.xml", str_to_bytes('<?xml version="1.0"?><w:settings ' // NSW // &
-            '><w:autoHyphenation/><w:hyphenationZone w:val="425"/><w:doNotHyphenateCaps/></w:settings>'))
+            '><w:autoHyphenation/><w:hyphenationZone w:val="425"/><w:doNotHyphenateCaps/>' // &
+            '<w:themeFontLang w:val="en-US" w:eastAsia="zh-CN"/></w:settings>'))
         call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // NSW // &
             '><w:body><w:p><w:pPr><w:suppressAutoHyphens/><w:rPr><w:del w:id="1" w:author="a"/></w:rPr>' // &
             '</w:pPr><w:r><w:rPr><w:lang w:val="de-AT"/></w:rPr><w:t>a' // &
@@ -916,6 +923,8 @@ contains
         if (.not. st%ok()) return
         call check(d%paras(1)%mark_change == CHANGE_DELETE .and. d%paras(2)%mark_change == CHANGE_NONE, &
             "a deleted paragraph mark")
+        call check(trim(d%lang_ea) == "zh-CN" .and. docx_font_ea(d, d%runs(d%paras(1)%first_run)%rp) == "SimSun", &
+            "the East Asian language of the settings and its standard font")
         pic = 0
         colbr = 0
         box = 0
