@@ -18,7 +18,11 @@ do k = 1, size(d%body)                      ! paragraphs and tables in order
 end do
 ```
 
-Every paragraph and run carries its effective properties (document defaults,
+A Word document is read into the common document model of
+[fortdoc](https://github.com/lazy-fortran/fortdoc): `docx_t` extends its
+`document_t` with the package, styles and numbering, and equations become
+[fortmath](https://github.com/lazy-fortran/fortmath) math lists. Every
+paragraph and run carries its effective properties (document defaults,
 styles, numbering and direct formatting combined as Word does) and its element
 in the part's XML as an anchor, so an edit can patch exactly that element with
 `xml_serialize(doc, patches)` and save the package with every other part
