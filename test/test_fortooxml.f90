@@ -463,7 +463,8 @@ contains
             '<w:startOverride w:val="1"/></w:lvlOverride></w:num></w:numbering>'))
         call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // &
             NSW // '><w:body>' // item(1, 0) // item(1, 0) // item(2, 0) // item(2, 1) // item(3, 0) // &
-            '<w:p><w:r><w:rPr><w:shd w:fill="FFFF00"/><w:spacing w:val="40"/></w:rPr><w:t>abc</w:t>' // &
+            '<w:p><w:r><w:rPr><w:rFonts w:eastAsia="SimSun"/><w:shd w:fill="FFFF00"/><w:spacing w:val="40"/>' // &
+            '<w:position w:val="-6"/></w:rPr><w:t>abc</w:t>' // &
             '</w:r><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox><w:default w:val="1"/>' // &
             '</w:checkBox></w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMCHECKBOX </w:instrText>' // &
             '</w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>' // &
@@ -493,6 +494,8 @@ contains
         call check(trim(d%paras(body(1))%label_suffix) == "space", "the label's suffix")
         associate (r => d%runs(d%paras(body(6))%first_run))
             call check(r%rp%shade == int(z'FFFF00') .and. r%rp%spacing == 40, "run shading and spacing")
+            call check(r%rp%position == -6 .and. trim(r%rp%font_ea) == "SimSun", &
+                "a run's lowered position and East Asian font")
         end associate
         call check(docx_para_text(d, body(6)) == "abc" // utf8_encode(9746), "a checked form checkbox")
         associate (f => d%paras(body(7))%first_run)
