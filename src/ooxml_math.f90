@@ -20,6 +20,10 @@ module ooxml_math
         character(len=:), allocatable :: text   ! M_TEXT; chr of nary, acc, group
         character(len=8) :: beg = "(", sep = "|", end = ")"   ! M_DELIM
         logical :: plain = .false.              ! M_TEXT upright (m:sty p, m:nor)
+        logical :: normal = .false.             ! M_TEXT normal text (m:nor), spaces kept
+        ! M_TEXT math alphabet (m:scr): roman, script, fraktur, double-struck,
+        ! sans-serif, monospace
+        character(len=12) :: script = "roman"
         logical :: bold = .false.
         logical :: below = .false.              ! limits under/over (nary undOvr), bar/group below
         ! nary without m:limLoc: Word's default, under and over for sums and
@@ -97,7 +101,15 @@ contains
             mt%nodes(k)%text = run_text(x, c)
             a = child(x, c, "rPr")
             if (a > 0) then
-                if (child(x, a, "nor") > 0) mt%nodes(k)%plain = .true.
+                if (child(x, a, "nor") > 0) then
+                    v = xml_attr(x, child(x, a, "nor"), "val")
+                    if (v /= "0" .and. v /= "off" .and. v /= "false") then
+                        mt%nodes(k)%plain = .true.
+                        mt%nodes(k)%normal = .true.
+                    end if
+                end if
+                v = prop(x, a, "scr")
+                if (len(v) > 0) mt%nodes(k)%script = v
                 v = prop(x, a, "sty")
                 if (v == "p" .or. v == "b") mt%nodes(k)%plain = .true.
                 if (v == "b" .or. v == "bi") mt%nodes(k)%bold = .true.
