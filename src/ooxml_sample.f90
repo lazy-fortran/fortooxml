@@ -50,7 +50,8 @@ contains
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' // &
             '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office">' // &
             '<a:themeElements><a:fontScheme name="Office"><a:majorFont><a:latin typeface="Caladea"/>' // &
-            '</a:majorFont><a:minorFont><a:latin typeface="Carlito"/></a:minorFont></a:fontScheme>' // &
+            '</a:majorFont><a:minorFont><a:latin typeface="Carlito"/><a:ea typeface=""/>' // &
+            '<a:font script="Jpan" typeface="Yu Mincho"/></a:minorFont></a:fontScheme>' // &
             '</a:themeElements></a:theme>'))
         call zip_add(z, "word/header1.xml", str_to_bytes(&
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr ' // W // '>' // &

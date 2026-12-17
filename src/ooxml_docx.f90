@@ -263,6 +263,11 @@ module ooxml_docx
         type(abstract_t), allocatable :: abstracts(:)
         type(num_t), allocatable :: nums(:)
         character(len=64) :: major_font = "", minor_font = ""
+        ! the theme's East Asian fonts, major (1) and minor (2): a:ea, then
+        ! those of the scripts Hans, Hant, Jpan and Hang
+        character(len=64) :: theme_ea(2, 5) = ""
+        ! the East Asian language of theme fonts (w:themeFontLang w:eastAsia)
+        character(len=16) :: lang_ea = ""
         ! theme colours dk1, lt1, dk2, lt2, accent1..6, hlink, folHlink (0xRRGGBB)
         integer :: theme_colors(12) = [0, int(z'FFFFFF'), int(z'44546A'), int(z'E7E6E6'), &
             int(z'4472C4'), int(z'ED7D31'), int(z'A5A5A5'), int(z'FFC000'), int(z'5B9BD5'), &
@@ -302,7 +307,7 @@ module ooxml_docx
     end type docx_t
 
     public :: docx_open, docx_open_file, docx_load, docx_para_text, docx_body_paras, docx_font, rel_target, &
-        docx_font_alternative
+        docx_font_alternative, docx_font_ea, docx_font_ea_default
 
 contains
 
@@ -438,8 +443,9 @@ contains
             if (x%nodes(k)%parent > 0) then
                 if (xml_local(x, x%nodes(k)%parent) == "clrScheme") call theme_color(k)
             end if
-            if (xml_local(x, k) /= "latin") cycle
             if (x%nodes(k)%parent == 0) cycle
+            if (xml_local(x, k) == "ea" .or. xml_local(x, k) == "font") call theme_ea(k)
+            if (xml_local(x, k) /= "latin") cycle
             select case (xml_local(x, x%nodes(k)%parent))
             case ("majorFont")
                 d%major_font = xml_attr(x, k, "typeface")
@@ -448,6 +454,35 @@ contains
             end select
         end do
     contains
+        subroutine theme_ea(e)
+            integer, intent(in) :: e
+            integer :: which, slot
+            select case (xml_local(x, x%nodes(e)%parent))
+            case ("majorFont")
+                which = 1
+            case ("minorFont")
+                which = 2
+            case default
+                return
+            end select
+            slot = 0
+            if (xml_local(x, e) == "ea") then
+                slot = 1
+            else
+                select case (xml_attr(x, e, "script"))
+                case ("Hans")
+                    slot = 2
+                case ("Hant")
+                    slot = 3
+                case ("Jpan")
+                    slot = 4
+                case ("Hang")
+                    slot = 5
+                end select
+            end if
+            if (slot > 0) d%theme_ea(which, slot) = xml_attr(x, e, "typeface")
+        end subroutine theme_ea
+
         subroutine theme_color(e)
             integer, intent(in) :: e
             character(*), parameter :: NAMES(12) = [character(8) :: "dk1", "lt1", "dk2", "lt2", &
@@ -547,6 +582,7 @@ contains
         do k = 1, x%n
             if (x%nodes(k)%kind /= XML_ELEMENT) cycle
             if (xml_local(x, k) == "evenAndOddHeaders") d%even_odd = on_off(x, k) == 1
+            if (xml_local(x, k) == "themeFontLang") d%lang_ea = xml_attr(x, k, "eastAsia")
             if (xml_local(x, k) == "autoHyphenation") d%auto_hyphens = on_off(x, k) == 1
             if (xml_local(x, k) == "doNotUseHTMLParagraphAutoSpacing") d%no_html_spacing = on_off(x, k) == 1
             if (xml_local(x, k) == "doNotHyphenateCaps") d%no_caps_hyphens = on_off(x, k) == 1
@@ -1507,6 +1543,8 @@ contains
         !! Theme fonts replaced by the theme's family.
         type(docx_t), intent(in) :: d
         type(rprops_t), intent(inout) :: rp
+        if (len_trim(rp%font_ea) == 0 .and. len_trim(rp%font_ea_theme) > 0) &
+            rp%font_ea = d%theme_ea(merge(1, 2, rp%font_ea_theme(1:5) == "major"), 1)
         if (len_trim(rp%font) > 0) return
         if (rp%font_theme(1:5) == "major") then
             rp%font = d%major_font
@@ -2785,6 +2823,52 @@ contains
         family = trim(rp%font)
         if (len(family) == 0) family = trim(d%minor_font)
     end function docx_font
+
+    function docx_font_ea(d, rp) result(family)
+        !! Family of a run's Chinese, Japanese and Korean characters: its East
+        !! Asian font, else the theme's for the document's East Asian
+        !! language, else Windows' standard font of that language.
+        type(docx_t), intent(in) :: d
+        type(rprops_t), intent(in) :: rp
+        character(len=:), allocatable :: family
+        family = trim(rp%font_ea)
+        if (len(family) == 0) family = docx_font_ea_default(d, rp)
+    end function docx_font_ea
+
+    function docx_font_ea_default(d, rp) result(family)
+        !! The font Word links for Chinese, Japanese and Korean characters a
+        !! run's own font lacks: the theme's minor font of the East Asian
+        !! language's script, else Windows' standard font of the language.
+        type(docx_t), intent(in) :: d
+        type(rprops_t), intent(in) :: rp
+        character(len=:), allocatable :: family, lang
+        integer :: slot
+        lang = trim(d%lang_ea)
+        if (len(lang) == 0) lang = trim(rp%lang)
+        slot = 2
+        if (len(lang) >= 2) then
+            select case (lang(1:2))
+            case ("ja")
+                slot = 4
+            case ("ko")
+                slot = 5
+            case ("zh")
+                if (index(lang, "TW") > 0 .or. index(lang, "HK") > 0 .or. index(lang, "MO") > 0) slot = 3
+            end select
+        end if
+        family = trim(d%theme_ea(2, slot))
+        if (len(family) > 0) return
+        select case (slot)
+        case (3)
+            family = "PMingLiU"
+        case (4)
+            family = "MS Mincho"
+        case (5)
+            family = "Batang"
+        case default
+            family = "SimSun"
+        end select
+    end function docx_font_ea_default
 
     integer function hex_value(s) result(v)
         character(*), intent(in) :: s
