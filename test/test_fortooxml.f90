@@ -218,8 +218,10 @@ contains
         type(status_t) :: st
         character(len=:), allocatable :: row
         integer :: k, tb
+        ! the second cell inside a content control, as cover pages have them
         row = '<w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc>' // &
-            '<w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr>'
+            '<w:sdt><w:sdtPr/><w:sdtContent><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc>' // &
+            '</w:sdtContent></w:sdt></w:tr>'
         call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?>' // &
             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' // &
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.' // &
@@ -322,6 +324,7 @@ contains
         associate (t => d%tables(tb))
             call check(t%width_type == WIDTH_PCT .and. t%width == 5000 .and. t%fixed, &
                 "preferred width 100 % and fixed layout")
+            call check(size(t%rows(1)%cells) == 2, "a cell inside a content control")
             call check(t%rows(1)%cells(2)%tc%edge(EDGE_BOTTOM)%style == BORDER_SINGLE .and. &
                 t%rows(1)%cells(2)%tc%edge(EDGE_BOTTOM)%size == 4, "first row's line from the style")
             call check(t%rows(1)%cells(1)%tc%edge(EDGE_TOP)%style == UNSET .and. &
