@@ -6,12 +6,14 @@ module ooxml_xlsx
     !! and row heights in points, hidden rows and columns, merged ranges,
     !! print areas and page setup. Column widths in characters become points
     !! by the maximum digit width of the workbook's default font, as Excel
-    !! computes them.
+    !! computes them. Charts and pictures of a sheet's drawing become shapes
+    !! of the sheet.
     use iso_fortran_env, only: int8, int64, dp => real64
     use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, read_file
     use fortstd_xml, only: xml_doc_t, xml_parse, xml_attr, xml_has_attr, xml_local, xml_content, XML_ELEMENT
     use ooxml_package, only: package_t, package_open, package_part, package_rels, package_main, rel_t
     use fortdoc
+    use ooxml_chart, only: chart_read
     implicit none
     private
     public :: xlsx_t, xlsx_open, xlsx_open_file, excel_format
@@ -718,11 +720,210 @@ contains
             s%center_h = xml_attr(x, e, "horizontalCentered") == "1" .or. xml_attr(x, e, "horizontalCentered") == "true"
             s%center_v = xml_attr(x, e, "verticalCentered") == "1" .or. xml_attr(x, e, "verticalCentered") == "true"
         end if
+        allocate (s%shapes(0))
+        e = first(x, x%root, "drawing")
+        if (e > 0) call read_drawing(d, name, xml_attr(x, e, "r:id"), s)
         allocate (grown(size(d%sheets) + 1))
         grown(1:size(d%sheets)) = d%sheets
         grown(size(grown)) = s
         call move_alloc(grown, d%sheets)
     end subroutine read_sheet
+
+    subroutine read_drawing(d, sheet_part, id, s)
+        !! The charts and pictures of a sheet's drawing part, their frames
+        !! in EMU from the top left of A1 (twoCellAnchor, oneCellAnchor and
+        !! absoluteAnchor).
+        type(xlsx_t), intent(inout) :: d
+        character(*), intent(in) :: sheet_part, id
+        type(sheet_t), intent(inout) :: s
+        type(rel_t), allocatable :: rels(:), drels(:)
+        type(xml_doc_t) :: x
+        type(status_t) :: st
+        character(len=:), allocatable :: part, text
+        integer :: a, f, t, g, k
+        integer(int64) :: x0, y0, x1, y1
+        type(shape_t) :: sh
+        type(chart_t) :: chart
+        type(chart_t), allocatable :: grown(:)
+        call package_rels(d%pkg, sheet_part, rels, st)
+        if (.not. st%ok()) return
+        part = target_of(rels, id)
+        if (len(part) == 0) return
+        call package_part(d%pkg, part, text, st)
+        if (.not. st%ok()) return
+        call xml_parse(text, x, st)
+        if (.not. st%ok()) return
+        call package_rels(d%pkg, part, drels, st)
+        if (.not. st%ok()) allocate (drels(0))
+        if (.not. allocated(d%charts)) allocate (d%charts(0))
+        a = x%nodes(x%root)%first
+        do while (a > 0)
+            if (x%nodes(a)%kind == XML_ELEMENT) then
+                select case (xml_local(x, a))
+                case ("twoCellAnchor", "oneCellAnchor", "absoluteAnchor")
+                    f = first(x, a, "from")
+                    if (f > 0) then
+                        x0 = cell_x(int(num(xml_content(x, first(x, f, "col"))))) + &
+                            int(num(xml_content(x, first(x, f, "colOff"))), int64)
+                        y0 = cell_y(int(num(xml_content(x, first(x, f, "row"))))) + &
+                            int(num(xml_content(x, first(x, f, "rowOff"))), int64)
+                    else
+                        g = first(x, a, "pos")
+                        x0 = int(num(attr0(x, g, "x")), int64)
+                        y0 = int(num(attr0(x, g, "y")), int64)
+                    end if
+                    t = first(x, a, "to")
+                    if (t > 0) then
+                        x1 = cell_x(int(num(xml_content(x, first(x, t, "col"))))) + &
+                            int(num(xml_content(x, first(x, t, "colOff"))), int64)
+                        y1 = cell_y(int(num(xml_content(x, first(x, t, "row"))))) + &
+                            int(num(xml_content(x, first(x, t, "rowOff"))), int64)
+                    else
+                        g = first(x, a, "ext")
+                        x1 = x0 + int(num(attr0(x, g, "cx")), int64)
+                        y1 = y0 + int(num(attr0(x, g, "cy")), int64)
+                    end if
+                    sh = shape_t()
+                    sh%x = x0
+                    sh%y = y0
+                    sh%cx = max(0_int64, x1 - x0)
+                    sh%cy = max(0_int64, y1 - y0)
+                    g = content(a)
+                    if (g == 0) then
+                        a = x%nodes(a)%next
+                        cycle
+                    end if
+                    select case (xml_local(x, g))
+                    case ("graphicFrame")
+                        t = first(x, first(x, first(x, g, "graphic"), "graphicData"), "chart")
+                        if (t == 0) then
+                            a = x%nodes(a)%next
+                            cycle
+                        end if
+                        call package_part(d%pkg, target_of(drels, attr0(x, t, "r:id")), text, st)
+                        if (.not. st%ok()) then
+                            a = x%nodes(a)%next
+                            cycle
+                        end if
+                        call chart_read(text, d%theme_colors, chart, st)
+                        if (.not. st%ok()) then
+                            a = x%nodes(a)%next
+                            cycle
+                        end if
+                        allocate (grown(size(d%charts) + 1))
+                        grown(1:size(d%charts)) = d%charts
+                        grown(size(grown)) = chart
+                        call move_alloc(grown, d%charts)
+                        sh%kind = SHAPE_CHART
+                        sh%chart = size(d%charts)
+                    case ("pic")
+                        t = first(x, first(x, g, "blipFill"), "blip")
+                        sh%kind = SHAPE_PICTURE
+                        sh%image = target_of(drels, attr0(x, t, "r:embed"))
+                        if (len(sh%image) == 0) then
+                            a = x%nodes(a)%next
+                            cycle
+                        end if
+                    case default
+                        a = x%nodes(a)%next
+                        cycle
+                    end select
+                    k = doc_add_shape(d, sh)
+                    s%shapes = [s%shapes, k]
+                end select
+            end if
+            a = x%nodes(a)%next
+        end do
+
+    contains
+
+        integer function content(anchor) result(c)
+            !! The anchor's graphic frame or picture, inside mc:AlternateContent too.
+            integer, intent(in) :: anchor
+            integer :: m
+            c = x%nodes(anchor)%first
+            do while (c > 0)
+                if (x%nodes(c)%kind == XML_ELEMENT) then
+                    select case (xml_local(x, c))
+                    case ("graphicFrame", "pic")
+                        return
+                    case ("AlternateContent")
+                        m = first(x, c, "Choice")
+                        if (m > 0) then
+                            m = x%nodes(m)%first
+                            do while (m > 0)
+                                if (x%nodes(m)%kind == XML_ELEMENT) then
+                                    if (xml_local(x, m) == "graphicFrame" .or. xml_local(x, m) == "pic") then
+                                        c = m
+                                        return
+                                    end if
+                                end if
+                                m = x%nodes(m)%next
+                            end do
+                        end if
+                    end select
+                end if
+                c = x%nodes(c)%next
+            end do
+        end function content
+
+        integer(int64) function cell_x(col) result(e)
+            !! The left edge of 0-based column col in EMU.
+            integer, intent(in) :: col
+            integer :: k
+            e = 0
+            do k = 1, col
+                e = e + nint(track(s%col_width, s%col_hidden, k, s%default_width) * 12700.0, int64)
+            end do
+        end function cell_x
+
+        integer(int64) function cell_y(row) result(e)
+            !! The top edge of 0-based row row in EMU.
+            integer, intent(in) :: row
+            integer :: k
+            e = 0
+            do k = 1, row
+                e = e + nint(track(s%row_height, s%row_hidden, k, s%default_height) * 12700.0, int64)
+            end do
+        end function cell_y
+
+    end subroutine read_drawing
+
+    real function track(sizes, hidden, k, default)
+        !! The width of column k (or the height of row k) in points.
+        real, intent(in) :: sizes(:), default
+        logical, intent(in) :: hidden(:)
+        integer, intent(in) :: k
+        track = default
+        if (k > size(sizes)) return
+        if (sizes(k) > 0) track = sizes(k)
+        if (hidden(k)) track = 0
+    end function track
+
+    function target_of(rels, id) result(t)
+        !! The target of the relationship `id`, "" if none.
+        type(rel_t), intent(in) :: rels(:)
+        character(*), intent(in) :: id
+        character(len=:), allocatable :: t
+        integer :: k
+        t = ""
+        do k = 1, size(rels)
+            if (rels(k)%id == id) then
+                t = rels(k)%target
+                return
+            end if
+        end do
+    end function target_of
+
+    function attr0(x, node, name) result(v)
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: node
+        character(*), intent(in) :: name
+        character(len=:), allocatable :: v
+        v = ""
+        if (node <= 0) return
+        v = xml_attr(x, node, name)
+    end function attr0
 
     real function col_points(d, chars) result(pt)
         !! A column width in characters as points: Excel's pixels at 96 dpi

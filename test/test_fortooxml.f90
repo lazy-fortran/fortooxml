@@ -10,6 +10,8 @@ program test_fortooxml
     use fortooxml
     use fortmath_list, only: NOAD_FRAC, NOAD_OP, FIELD_LIST
     use ooxml_sample, only: docx_sample
+    use fortdoc_chart
+    use fortdoc, only: SHAPE_CHART
     implicit none
     integer :: failures, checked
     character(len=:), allocatable :: dir
@@ -31,11 +33,38 @@ program test_fortooxml
     call check_nary_limits()
     call check_presentation()
     call check_workbook()
+    call check_chart()
     call check_helpy()
     write (*, '(a, i0, a, i0, a)') "fortooxml: ", checked, " checks, ", failures, " failures"
     if (failures > 0) error stop 1
 
 contains
+
+    function COLUMN_CHART() result(t)
+        character(len=:), allocatable :: t
+        t = '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title><c:tx><c:rich>' // &
+            '<a:p><a:r><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea><c:barChart>' // &
+            '<c:barDir val="col"/><c:grouping val="stacked"/><c:ser><c:idx val="0"/><c:tx><c:strRef><c:strCache>' // &
+            '<c:pt idx="0"><c:v>First</c:v></c:pt></c:strCache></c:strRef></c:tx><c:dPt><c:idx val="0"/><c:spPr>' // &
+            '<a:solidFill><a:schemeClr val="accent1"><a:lumMod val="50000"/></a:schemeClr></a:solidFill></c:spPr>' // &
+            '</c:dPt><c:cat><c:strRef><c:strCache><c:ptCount val="3"/><c:pt idx="0"><c:v>a</c:v></c:pt><c:pt idx="1">' // &
+            '<c:v>b</c:v></c:pt><c:pt idx="2"><c:v>c</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef>' // &
+            '<c:numCache><c:ptCount val="3"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="2"><c:v>3.5</c:v></c:pt>' // &
+            '</c:numCache></c:numRef></c:val></c:ser><c:ser><c:idx val="1"/><c:spPr><a:solidFill><a:srgbClr ' // &
+            'val="FF0000"/></a:solidFill></c:spPr><c:val><c:numLit><c:ptCount val="3"/><c:pt idx="0"><c:v>2</c:v>' // &
+            '</c:pt></c:numLit></c:val></c:ser></c:barChart><c:catAx><c:axId val="1"/></c:catAx><c:valAx>' // &
+            '<c:scaling><c:max val="10"/></c:scaling><c:majorGridlines/></c:valAx></c:plotArea><c:legend>' // &
+            '<c:legendPos val="b"/></c:legend></c:chart></c:chartSpace>'
+    end function COLUMN_CHART
+
+    function PIE_CHART() result(t)
+        character(len=:), allocatable :: t
+        t = '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:title/>' // &
+            '<c:plotArea><c:pieChart><c:varyColors val="1"/><c:ser><c:tx><c:v>Share</c:v></c:tx><c:val><c:numLit>' // &
+            '<c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>3</c:v></c:pt></c:numLit>' // &
+            '</c:val></c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>'
+    end function PIE_CHART
 
     subroutine check(ok, what)
         logical, intent(in) :: ok
@@ -1143,7 +1172,22 @@ contains
         call zip_add(z, "xl/worksheets/sheet1.xml", str_to_bytes('<worksheet ' // NSS // '><cols><col min="1" ' // &
             'max="1" width="20" customWidth="1"/></cols><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c>' // &
             '<c r="B1" s="1"><v>1234.5</v></c></row></sheetData><mergeCells><mergeCell ref="A2:B3"/>' // &
-            '</mergeCells></worksheet>'))
+            '</mergeCells><drawing r:id="rId1"/></worksheet>'))
+        call zip_add(z, "xl/worksheets/_rels/sheet1.xml.rels", str_to_bytes('<Relationships xmlns="http://' // &
+            'schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' // RELS // &
+            'drawing" Target="../drawings/drawing1.xml"/></Relationships>'))
+        call zip_add(z, "xl/drawings/drawing1.xml", str_to_bytes('<xdr:wsDr xmlns:xdr="http://schemas.' // &
+            'openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/' // &
+            'drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:twoCellAnchor>' // &
+            '<xdr:from><xdr:col>1</xdr:col><xdr:colOff>12700</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0' // &
+            '</xdr:rowOff></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row>' // &
+            '<xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame><a:graphic><a:graphicData><c:chart r:id="rId1"/>' // &
+            '</a:graphicData></a:graphic></xdr:graphicFrame></xdr:twoCellAnchor></xdr:wsDr>'))
+        call zip_add(z, "xl/drawings/_rels/drawing1.xml.rels", str_to_bytes('<Relationships xmlns="http://' // &
+            'schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' // RELS // &
+            'chart" Target="../charts/chart1.xml"/></Relationships>'))
+        call zip_add(z, "xl/charts/chart1.xml", str_to_bytes(PIE_CHART()))
         call zip_finish(z, bytes)
         call xlsx_open(bytes, d, st)
         call check(st%ok(), "a workbook opens")
@@ -1159,8 +1203,42 @@ contains
             call check(abs(s%col_width(1) - 105.0) < 1.0e-3 .and. abs(s%default_width - 48.0) < 1.0e-3, &
                 "column widths in points")
             call check(size(s%merges, 2) == 1 .and. all(s%merges(:, 1) == [2, 1, 3, 2]), "a merged range")
+            ! from B3 + 1 pt to D5: x 105 + 1 pt, y 2 rows of 15 pt; 105 pt wide (B, C), 30 pt high
+            call check(size(s%shapes) == 1, "a drawing of one chart")
+            if (size(s%shapes) == 1) then
+                associate (sh => d%shapes(s%shapes(1)))
+                    call check(sh%kind == SHAPE_CHART .and. sh%x == 106 * 12700 .and. sh%y == 30 * 12700 .and. &
+                        sh%cx == 95 * 12700 .and. sh%cy == 30 * 12700, "the chart's frame from its anchor cells")
+                    call check(d%charts(sh%chart)%kind == CHART_PIE, "the chart read")
+                end associate
+            end if
         end associate
     end subroutine check_workbook
+
+    subroutine check_chart()
+        !! A column chart of two series over three categories, the second
+        !! series red, a scheme-coloured first point, a fixed axis maximum, a
+        !! title and a bottom legend; a pie without title text names its series.
+        type(chart_t) :: c
+        type(status_t) :: st
+        integer :: theme(12)
+        theme = 0
+        theme(5) = int(z'4472C4')
+        call chart_read(COLUMN_CHART(), theme, c, st)
+        call check(st%ok() .and. c%kind == CHART_COLUMN .and. c%grouping == GROUP_STACKED, "a stacked column chart")
+        call check(size(c%series) == 2 .and. size(c%categories) == 3, "two series over three categories")
+        if (size(c%series) /= 2 .or. size(c%categories) /= 3) return
+        call check(c%categories(2)%s == "b" .and. c%series(1)%name == "First" .and. &
+            c%series(1)%values(3) == 3.5d0 .and. isnan(c%series(1)%values(2)), "labels, names, values, a gap")
+        call check(c%series(2)%fill == int(z'FF0000') .and. c%series(1)%fill == -1 .and. &
+            c%series(1)%point_fill(1) == int(z'223962'), "series and point colours")
+        call check(c%title == "Sales" .and. c%legend == LEGEND_BOTTOM .and. c%overlap == 100, &
+            "title, legend, stacked bars overlap")
+        call check(.not. c%val_axis%auto_max .and. c%val_axis%max == 10d0 .and. c%val_axis%gridlines .and. &
+            .not. c%cat_axis%gridlines, "the value axis's maximum and gridlines")
+        call chart_read(PIE_CHART(), theme, c, st)
+        call check(c%kind == CHART_PIE .and. c%title == "Share" .and. c%vary_colors, "a pie titled by its series")
+    end subroutine check_chart
 
     subroutine check_toc_links()
         !! Hyperlinks of a table of contents (paragraph style "toc 1") show
