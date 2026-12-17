@@ -475,6 +475,10 @@ contains
             '<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:suff w:val="space"/></w:lvl>' // &
             '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:isLgl/>' // &
             '<w:lvlText w:val="%1.%2"/></w:lvl></w:abstractNum>' // &
+            '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/>' // &
+            '<w:lvlText w:val="' // achar(239) // achar(130) // achar(174) // '"/><w:rPr><w:rFonts ' // &
+            'w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr></w:lvl></w:abstractNum>' // &
+            '<w:num w:numId="4"><w:abstractNumId w:val="1"/></w:num>' // &
             '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>' // &
             '<w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>' // &
             '<w:num w:numId="3"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0">' // &
@@ -500,6 +504,8 @@ contains
             'w:afterAutospacing="1"/></w:pPr><w:r><w:t>web</w:t></w:r></w:p>' // &
             '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr><w:rPr><w:b/>' // &
             '<w:sz w:val="30"/></w:rPr></w:pPr><w:r><w:t>y</w:t></w:r></w:p>' // &
+            '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="4"/></w:numPr></w:pPr><w:r>' // &
+            '<w:t>z</w:t></w:r></w:p>' // &
             '</w:body></w:document>'))
         call zip_finish(z, bytes)
         call docx_open(bytes, d, st)
@@ -511,6 +517,8 @@ contains
         call check(d%paras(body(4))%label == "3.1", "a legal level shows decimals")
         call check(d%paras(body(5))%label == "1.", "a start override restarts the count")
         call check(trim(d%paras(body(1))%label_suffix) == "space", "the label's suffix")
+        call check(d%paras(body(size(body)))%label == utf8_encode(8594), &
+            "a Symbol-font bullet is that font's character (U+F0AE an arrow)")
         associate (r => d%runs(d%paras(body(6))%first_run))
             call check(r%rp%shade == int(z'FFFF00') .and. r%rp%spacing == 40, "run shading and spacing, decimals rounded")
             call check(r%rp%position == -6 .and. trim(r%rp%font_ea) == "SimSun", &
