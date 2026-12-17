@@ -66,6 +66,7 @@ module ooxml_props
         integer :: line = UNSET, line_rule = UNSET   ! auto: 240ths of a line
         integer :: keep_next = UNSET, keep_lines = UNSET, page_break_before = UNSET
         integer :: no_hyphens = UNSET    ! w:suppressAutoHyphens
+        integer :: snap_to_grid = UNSET  ! w:snapToGrid, 0: off the document grid
         ! 1: the space before or after is HTML's automatic one (w:beforeAutospacing)
         integer :: auto_before = UNSET, auto_after = UNSET
         integer :: widow_control = UNSET    ! Word keeps two lines together when unset
@@ -143,6 +144,7 @@ contains
         p%keep_next = pick(base%keep_next, over%keep_next)
         p%keep_lines = pick(base%keep_lines, over%keep_lines)
         p%no_hyphens = pick(base%no_hyphens, over%no_hyphens)
+        p%snap_to_grid = pick(base%snap_to_grid, over%snap_to_grid)
         p%auto_before = pick(base%auto_before, over%auto_before)
         p%auto_after = pick(base%auto_after, over%auto_after)
         p%widow_control = pick(base%widow_control, over%widow_control)
@@ -477,6 +479,7 @@ contains
         p%keep_next = on_off(doc, xml_child(doc, ppr, w, "keepNext"))
         p%keep_lines = on_off(doc, xml_child(doc, ppr, w, "keepLines"))
         p%no_hyphens = on_off(doc, xml_child(doc, ppr, w, "suppressAutoHyphens"))
+        p%snap_to_grid = on_off(doc, xml_child(doc, ppr, w, "snapToGrid"))
         p%widow_control = on_off(doc, xml_child(doc, ppr, w, "widowControl"))
         c = xml_child(doc, ppr, w, "tabs")
         if (c > 0) call read_tabs(doc, c, w, p)

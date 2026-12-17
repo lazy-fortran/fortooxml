@@ -180,6 +180,9 @@ module ooxml_docx
         ! "oddPage", "nextColumn"), its columns and the space between them.
         character(len=16) :: start = "nextPage"
         integer :: columns = 1, column_space = 720
+        ! w:docGrid of type lines or linesAndChars: lines snap to multiples of
+        ! this pitch (twips), 0 without such a grid
+        integer :: line_pitch = 0
         ! w:pgNumType: the first page number (UNSET: go on) and its format
         integer :: page_start = UNSET
         character(len=16) :: page_format = "decimal"
@@ -1056,6 +1059,13 @@ contains
                 if (e > 0) then
                     s%page_start = twips(x, e, "start")
                     s%page_format = xml_attr(x, e, "fmt", "decimal")
+                end if
+                e = xml_child(x, sect, d%w, "docGrid")
+                if (e > 0) then
+                    select case (xml_attr(x, e, "type"))
+                    case ("lines", "linesAndChars", "snapToChars")
+                        if (twips(x, e, "linePitch") /= UNSET) s%line_pitch = max(0, twips(x, e, "linePitch"))
+                    end select
                 end if
                 e = xml_child(x, sect, d%w, "cols")
                 if (twips(x, e, "num") /= UNSET) s%columns = max(1, twips(x, e, "num"))
