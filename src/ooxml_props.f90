@@ -336,18 +336,24 @@ contains
     end function on_off
 
     integer function twips(doc, node, attr) result(v)
-        !! An integer attribute, UNSET if the element or attribute is absent.
+        !! An integer attribute, rounded where it has decimals, UNSET if the
+        !! element or attribute is absent.
         type(xml_doc_t), intent(in) :: doc
         integer, intent(in) :: node
         character(*), intent(in) :: attr
         integer :: ios
+        real :: r
         character(len=:), allocatable :: raw
         v = UNSET
         if (node == 0) return
         if (.not. xml_has_attr(doc, node, attr)) return
         raw = xml_attr(doc, node, attr)
         read (raw, *, iostat=ios) v
-        if (ios /= 0) v = UNSET
+        if (ios == 0) return
+        ! Google Docs writes measures with decimals ("431.99999999999994")
+        read (raw, *, iostat=ios) r
+        v = UNSET
+        if (ios == 0 .and. abs(r) < 1.0e9) v = nint(r)
     end function twips
 
     integer function hex_color(s) result(c)
