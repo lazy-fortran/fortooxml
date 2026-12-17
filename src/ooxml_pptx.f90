@@ -1,0 +1,1075 @@
+module ooxml_pptx
+    !! PowerPoint presentations (PresentationML) read into the common model:
+    !! slides of shapes with their frames, geometry, fills and outlines,
+    !! pictures, groups, and text bodies whose paragraphs and runs take their
+    !! properties through PowerPoint's chain (the presentation's default text
+    !! style, the master's title, body or other style by level, the master's
+    !! and the layout's placeholder, the shape's list style, the paragraph
+    !! and the run). Placeholders without a frame take their layout's or
+    !! master's. Theme fonts (+mj-lt, +mn-lt) and scheme colours resolve
+    !! through the master's theme. Fitted text bodies scale their runs and
+    !! line spacing as PowerPoint saved them.
+    use iso_fortran_env, only: int8, int64
+    use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, read_file, utf8_encode
+    use fortstd_xml, only: xml_doc_t, xml_parse, xml_attr, xml_has_attr, xml_local, xml_content, XML_ELEMENT
+    use ooxml_package, only: package_t, package_open, package_part, package_rels, package_main, rel_t
+    use fortdoc
+    use ooxml_docx, only: bullet, symbol_unicode
+    implicit none
+    private
+    public :: pptx_t, pptx_open, pptx_open_file
+
+    character(*), parameter :: REL_SLIDE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
+    character(*), parameter :: REL_LAYOUT = &
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout"
+    character(*), parameter :: REL_MASTER = &
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster"
+    character(*), parameter :: REL_THEME = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme"
+    integer, parameter :: EMU_PER_TWIP = 635
+
+    type :: xpart_t
+        !! A part read: its name, XML and relationships.
+        character(len=:), allocatable :: name
+        type(xml_doc_t) :: xml
+        type(rel_t), allocatable :: rels(:)
+    end type xpart_t
+
+    type :: level_t
+        !! A text style level: paragraph and run properties as read.
+        type(pprops_t) :: pp
+        type(rprops_t) :: rp
+        logical :: bullet = .false., no_bullet = .false.
+        character(len=:), allocatable :: bullet_char
+        integer :: bullet_color = -1
+        real :: bullet_size = 1.0
+        integer :: line_pct = 0          ! a:lnSpc a:spcPct in thousandths of a percent
+        character(len=64) :: bullet_font = ""
+    end type level_t
+
+    type :: style9_t
+        type(level_t) :: lvl(9)
+    end type style9_t
+
+    type, public, extends(document_t) :: pptx_t
+        !! A PowerPoint presentation: the common model with its package.
+        type(package_t) :: pkg
+        type(xpart_t), allocatable :: parts(:)
+        integer :: n_parts = 0
+        integer :: theme_part = 0
+        ! the master's colour map: the theme slots tx1, bg1, tx2, bg2 stand for
+        character(len=8) :: clr_map(4) = [character(8) :: "dk1", "lt1", "dk2", "lt2"]
+        integer :: slide_number = 0
+    contains
+        procedure :: image => pptx_image
+    end type pptx_t
+
+contains
+
+    subroutine pptx_open_file(path, d, st)
+        character(*), intent(in) :: path
+        type(pptx_t), intent(out) :: d
+        type(status_t), intent(out) :: st
+        integer(int8), allocatable :: bytes(:)
+        call read_file(path, bytes, st)
+        if (.not. st%ok()) return
+        call pptx_open(bytes, d, st)
+    end subroutine pptx_open_file
+
+    subroutine pptx_image(self, name, data, st)
+        class(pptx_t), intent(in) :: self
+        character(*), intent(in) :: name
+        character(len=:), allocatable, intent(out) :: data
+        type(status_t), intent(out) :: st
+        call package_part(self%pkg, name, data, st)
+    end subroutine pptx_image
+
+    subroutine pptx_open(bytes, d, st)
+        !! The presentation held in `bytes`.
+        integer(int8), intent(in) :: bytes(:)
+        type(pptx_t), intent(out) :: d
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: main
+        integer :: pres, root, c, k, j
+        type(style9_t) :: defaults
+        call package_open(bytes, d%pkg, st)
+        if (.not. st%ok()) return
+        call package_main(d%pkg, main, st)
+        if (.not. st%ok()) return
+        allocate (d%parts(8), d%slides(0), d%body(0), d%sections(0))
+        allocate (d%runs(256), d%paras(64), d%tables(8), d%blocks(64))
+        pres = part_of(d, main, st)
+        if (.not. st%ok()) return
+        root = d%parts(pres)%xml%root
+        d%compat = 15
+        c = child(d, pres, root, "sldSz")
+        if (c > 0) then
+            d%slide_w = int(num(xml_attr(d%parts(pres)%xml, c, "cx")), int64)
+            d%slide_h = int(num(xml_attr(d%parts(pres)%xml, c, "cy")), int64)
+        end if
+        call read_style(d, pres, child(d, pres, root, "defaultTextStyle"), defaults)
+        c = child(d, pres, root, "sldIdLst")
+        if (c <= 0) return
+        k = d%parts(pres)%xml%nodes(c)%first
+        do while (k > 0)
+            if (d%parts(pres)%xml%nodes(k)%kind == XML_ELEMENT) then
+                j = part_of(d, target(d, pres, xml_attr(d%parts(pres)%xml, k, "r:id")), st)
+                if (st%ok()) call read_slide(d, j, defaults)
+            end if
+            k = d%parts(pres)%xml%nodes(k)%next
+        end do
+        st = status_t()
+    end subroutine pptx_open
+
+    ! --- parts ---------------------------------------------------------------
+
+    integer function part_of(d, name, st) result(k)
+        !! The part `name`, read once.
+        type(pptx_t), intent(inout) :: d
+        character(*), intent(in) :: name
+        type(status_t), intent(out) :: st
+        type(xpart_t), allocatable :: grown(:)
+        character(len=:), allocatable :: text
+        type(status_t) :: rst
+        do k = 1, d%n_parts
+            if (d%parts(k)%name == name) then
+                st = status_t()
+                return
+            end if
+        end do
+        k = 0
+        call package_part(d%pkg, name, text, st)
+        if (.not. st%ok()) return
+        if (d%n_parts == size(d%parts)) then
+            allocate (grown(2 * d%n_parts))
+            grown(1:d%n_parts) = d%parts(1:d%n_parts)
+            call move_alloc(grown, d%parts)
+        end if
+        d%n_parts = d%n_parts + 1
+        k = d%n_parts
+        d%parts(k)%name = name
+        call xml_parse(text, d%parts(k)%xml, st)
+        call package_rels(d%pkg, name, d%parts(k)%rels, rst)
+    end function part_of
+
+    function target(d, k, id, rtype) result(t)
+        !! The target of relationship `id` of part k, or its first of `rtype`.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k
+        character(*), intent(in) :: id
+        character(*), intent(in), optional :: rtype
+        character(len=:), allocatable :: t
+        integer :: j
+        t = ""
+        do j = 1, size(d%parts(k)%rels)
+            if (present(rtype)) then
+                if (d%parts(k)%rels(j)%type /= rtype) cycle
+            else
+                if (d%parts(k)%rels(j)%id /= id) cycle
+            end if
+            t = d%parts(k)%rels(j)%target
+            return
+        end do
+    end function target
+
+    integer function child(d, k, node, local) result(c)
+        !! The first child element of node with that local name.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, node
+        character(*), intent(in) :: local
+        c = 0
+        if (node <= 0) return
+        c = d%parts(k)%xml%nodes(node)%first
+        do while (c > 0)
+            if (d%parts(k)%xml%nodes(c)%kind == XML_ELEMENT) then
+                if (xml_local(d%parts(k)%xml, c) == local) return
+            end if
+            c = d%parts(k)%xml%nodes(c)%next
+        end do
+    end function child
+
+    integer function path(d, k, node, locals) result(c)
+        !! The element reached by a chain of local names, 0 if absent.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, node
+        character(*), intent(in) :: locals(:)
+        integer :: j
+        c = node
+        do j = 1, size(locals)
+            c = child(d, k, c, trim(locals(j)))
+            if (c == 0) return
+        end do
+    end function path
+
+    function at(d, k, node, name) result(v)
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, node
+        character(*), intent(in) :: name
+        character(len=:), allocatable :: v
+        v = ""
+        if (node > 0) v = xml_attr(d%parts(k)%xml, node, name)
+    end function at
+
+    real(8) function num(s) result(v)
+        character(*), intent(in) :: s
+        integer :: ios
+        v = 0
+        if (len_trim(s) == 0) return
+        read (s, *, iostat=ios) v
+        if (ios /= 0) v = 0
+    end function num
+
+    ! --- theme ---------------------------------------------------------------
+
+    subroutine read_theme(d, master)
+        !! The fonts and colours of the master's theme, once.
+        type(pptx_t), intent(inout) :: d
+        integer, intent(in) :: master
+        integer :: t, k, j, slot
+        type(status_t) :: st
+        character(*), parameter :: SLOTS(12) = [character(8) :: "dk1", "lt1", "dk2", "lt2", "accent1", &
+            "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"]
+        if (d%theme_part > 0) return
+        t = part_of(d, target(d, master, "", REL_THEME), st)
+        if (.not. st%ok() .or. t == 0) return
+        d%theme_part = t
+        do k = 1, size(d%parts(t)%xml%nodes)
+            if (d%parts(t)%xml%nodes(k)%kind /= XML_ELEMENT) cycle
+            if (d%parts(t)%xml%nodes(k)%parent <= 0) cycle
+            select case (xml_local(d%parts(t)%xml, k))
+            case ("latin")
+                select case (xml_local(d%parts(t)%xml, d%parts(t)%xml%nodes(k)%parent))
+                case ("majorFont"); d%major_font = at(d, t, k, "typeface")
+                case ("minorFont"); d%minor_font = at(d, t, k, "typeface")
+                end select
+            case ("srgbClr", "sysClr")
+                slot = 0
+                do j = 1, 12
+                    if (xml_local(d%parts(t)%xml, d%parts(t)%xml%nodes(k)%parent) == trim(SLOTS(j))) slot = j
+                end do
+                if (slot > 0) then
+                    if (xml_local(d%parts(t)%xml, k) == "srgbClr") then
+                        d%theme_colors(slot) = hex(at(d, t, k, "val"))
+                    else
+                        d%theme_colors(slot) = hex(at(d, t, k, "lastClr"))
+                    end if
+                end if
+            end select
+        end do
+    end subroutine read_theme
+
+    integer function hex(s) result(c)
+        character(*), intent(in) :: s
+        integer :: ios
+        c = -1
+        if (len_trim(s) /= 6) return
+        read (s, '(z6)', iostat=ios) c
+        if (ios /= 0) c = -1
+    end function hex
+
+    integer function color_of(d, k, node) result(c)
+        !! The colour of a fill element (a:solidFill) or a colour element
+        !! itself: sRGB, a scheme colour through the theme, with lumMod and
+        !! lumOff applied; -1 for none.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, node
+        integer :: e, m
+        real :: lm, lo
+        character(len=:), allocatable :: v
+        c = -1
+        if (node <= 0) return
+        select case (xml_local(d%parts(k)%xml, node))
+        case ("srgbClr", "sysClr", "schemeClr", "prstClr")
+            e = node
+        case default
+            e = d%parts(k)%xml%nodes(node)%first
+        end select
+        do while (e > 0)
+            if (d%parts(k)%xml%nodes(e)%kind == XML_ELEMENT) exit
+            e = d%parts(k)%xml%nodes(e)%next
+        end do
+        if (e <= 0) return
+        select case (xml_local(d%parts(k)%xml, e))
+        case ("srgbClr")
+            c = hex(at(d, k, e, "val"))
+        case ("sysClr")
+            c = hex(at(d, k, e, "lastClr"))
+        case ("prstClr")
+            select case (at(d, k, e, "val"))
+            case ("white"); c = int(z'FFFFFF')
+            case ("red"); c = int(z'FF0000')
+            case default; c = 0
+            end select
+        case ("schemeClr")
+            v = at(d, k, e, "val")
+            select case (v)
+            case ("tx1"); c = slot_color(d, d%clr_map(1))
+            case ("bg1"); c = slot_color(d, d%clr_map(2))
+            case ("tx2"); c = slot_color(d, d%clr_map(3))
+            case ("bg2"); c = slot_color(d, d%clr_map(4))
+            case ("dk1"); c = d%theme_colors(1)
+            case ("lt1"); c = d%theme_colors(2)
+            case ("dk2"); c = d%theme_colors(3)
+            case ("lt2"); c = d%theme_colors(4)
+            case ("accent1"); c = d%theme_colors(5)
+            case ("accent2"); c = d%theme_colors(6)
+            case ("accent3"); c = d%theme_colors(7)
+            case ("accent4"); c = d%theme_colors(8)
+            case ("accent5"); c = d%theme_colors(9)
+            case ("accent6"); c = d%theme_colors(10)
+            case ("hlink"); c = d%theme_colors(11)
+            case ("folHlink"); c = d%theme_colors(12)
+            case default; c = 0
+            end select
+        case default
+            return
+        end select
+        if (c < 0) return
+        lm = 1.0
+        lo = 0.0
+        m = child(d, k, e, "lumMod")
+        if (m > 0) lm = real(num(at(d, k, m, "val"))) / 100000.0
+        m = child(d, k, e, "lumOff")
+        if (m > 0) lo = real(num(at(d, k, m, "val"))) / 100000.0
+        if (lm /= 1.0 .or. lo /= 0.0) c = lum(c, lm, lo)
+    end function color_of
+
+    integer function slot_color(d, slot) result(c)
+        type(pptx_t), intent(in) :: d
+        character(*), intent(in) :: slot
+        select case (trim(slot))
+        case ("dk1"); c = d%theme_colors(1)
+        case ("lt1"); c = d%theme_colors(2)
+        case ("dk2"); c = d%theme_colors(3)
+        case ("lt2"); c = d%theme_colors(4)
+        case ("accent1"); c = d%theme_colors(5)
+        case ("accent2"); c = d%theme_colors(6)
+        case ("accent3"); c = d%theme_colors(7)
+        case ("accent4"); c = d%theme_colors(8)
+        case ("accent5"); c = d%theme_colors(9)
+        case ("accent6"); c = d%theme_colors(10)
+        case default; c = 0
+        end select
+    end function slot_color
+
+    integer function lum(c, m, o) result(r)
+        !! A colour's luminance times m plus o (HSL), as DrawingML applies them.
+        integer, intent(in) :: c
+        real, intent(in) :: m, o
+        real :: rr, gg, bb, mx, mn, h, s, l, q, p
+        rr = real(iand(ishft(c, -16), 255)) / 255.0
+        gg = real(iand(ishft(c, -8), 255)) / 255.0
+        bb = real(iand(c, 255)) / 255.0
+        mx = max(rr, gg, bb)
+        mn = min(rr, gg, bb)
+        l = (mx + mn) / 2
+        if (mx == mn) then
+            h = 0
+            s = 0
+        else
+            if (l > 0.5) then
+                s = (mx - mn) / (2 - mx - mn)
+            else
+                s = (mx - mn) / (mx + mn)
+            end if
+            if (mx == rr) then
+                h = (gg - bb) / (mx - mn) + merge(6.0, 0.0, gg < bb)
+            else if (mx == gg) then
+                h = (bb - rr) / (mx - mn) + 2
+            else
+                h = (rr - gg) / (mx - mn) + 4
+            end if
+            h = h / 6
+        end if
+        l = min(1.0, max(0.0, l * m + o))
+        if (s == 0) then
+            rr = l
+            gg = l
+            bb = l
+        else
+            if (l < 0.5) then
+                q = l * (1 + s)
+            else
+                q = l + s - l * s
+            end if
+            p = 2 * l - q
+            rr = hue(p, q, h + 1.0 / 3)
+            gg = hue(p, q, h)
+            bb = hue(p, q, h - 1.0 / 3)
+        end if
+        r = ishft(nint(rr * 255), 16) + ishft(nint(gg * 255), 8) + nint(bb * 255)
+    contains
+        real function hue(p, q, t0)
+            real, intent(in) :: p, q, t0
+            real :: t
+            t = t0
+            if (t < 0) t = t + 1
+            if (t > 1) t = t - 1
+            if (t < 1.0 / 6) then
+                hue = p + (q - p) * 6 * t
+            else if (t < 0.5) then
+                hue = q
+            else if (t < 2.0 / 3) then
+                hue = p + (q - p) * (2.0 / 3 - t) * 6
+            else
+                hue = p
+            end if
+        end function hue
+    end function lum
+
+    ! --- text styles ---------------------------------------------------------
+
+    subroutine read_style(d, k, node, s)
+        !! A list style (a:lstStyle, p:titleStyle, ...): its levels over s.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, node
+        type(style9_t), intent(inout) :: s
+        integer :: c, lv
+        character(len=:), allocatable :: name
+        if (node <= 0) return
+        c = d%parts(k)%xml%nodes(node)%first
+        do while (c > 0)
+            if (d%parts(k)%xml%nodes(c)%kind == XML_ELEMENT) then
+                name = xml_local(d%parts(k)%xml, c)
+                if (len(name) == 7 .and. name(1:3) == "lvl" .and. name(5:7) == "pPr") then
+                    lv = iachar(name(4:4)) - 48
+                    if (lv >= 1 .and. lv <= 9) call read_ppr(d, k, c, s%lvl(lv))
+                else if (name == "defPPr") then
+                    do lv = 1, 9
+                        call read_ppr(d, k, c, s%lvl(lv))
+                    end do
+                end if
+            end if
+            c = d%parts(k)%xml%nodes(c)%next
+        end do
+    end subroutine read_style
+
+    subroutine read_ppr(d, k, ppr, lv)
+        !! A paragraph's properties (a:pPr, a:lvlNpPr) over level lv,
+        !! with its default run properties.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, ppr
+        type(level_t), intent(inout) :: lv
+        integer :: c, e
+        character(len=:), allocatable :: v
+        if (ppr <= 0) return
+        v = at(d, k, ppr, "algn")
+        select case (v)
+        case ("l"); lv%pp%align = ALIGN_LEFT
+        case ("ctr"); lv%pp%align = ALIGN_CENTER
+        case ("r"); lv%pp%align = ALIGN_RIGHT
+        case ("just", "dist"); lv%pp%align = ALIGN_BOTH
+        end select
+        if (xml_has_attr(d%parts(k)%xml, ppr, "marL")) lv%pp%ind_left = nint(num(at(d, k, ppr, "marL")) / EMU_PER_TWIP)
+        if (xml_has_attr(d%parts(k)%xml, ppr, "indent")) lv%pp%ind_first = nint(num(at(d, k, ppr, "indent")) / EMU_PER_TWIP)
+        c = path(d, k, ppr, [character(8) :: "lnSpc", "spcPct"])
+        if (c > 0) lv%line_pct = nint(num(at(d, k, c, "val")))
+        c = path(d, k, ppr, [character(8) :: "lnSpc", "spcPts"])
+        if (c > 0) then
+            lv%pp%line = nint(num(at(d, k, c, "val")) / 5)
+            lv%pp%line_rule = LINE_EXACT
+            lv%line_pct = 0
+        end if
+        c = path(d, k, ppr, [character(8) :: "spcBef", "spcPts"])
+        if (c > 0) lv%pp%space_before = nint(num(at(d, k, c, "val")) / 5)
+        c = path(d, k, ppr, [character(8) :: "spcAft", "spcPts"])
+        if (c > 0) lv%pp%space_after = nint(num(at(d, k, c, "val")) / 5)
+        ! space as a share of the line: in percent of the font's size, set
+        ! once the size is known (negative marks it)
+        c = path(d, k, ppr, [character(8) :: "spcBef", "spcPct"])
+        if (c > 0) lv%pp%space_before = -nint(num(at(d, k, c, "val")) / 1000)
+        c = path(d, k, ppr, [character(8) :: "spcAft", "spcPct"])
+        if (c > 0) lv%pp%space_after = -nint(num(at(d, k, c, "val")) / 1000)
+        if (child(d, k, ppr, "buNone") > 0) then
+            lv%bullet = .false.
+            lv%no_bullet = .true.
+        end if
+        c = child(d, k, ppr, "buFont")
+        if (c > 0) lv%bullet_font = at(d, k, c, "typeface")
+        c = child(d, k, ppr, "buChar")
+        if (c > 0) then
+            lv%bullet = .true.
+            lv%no_bullet = .false.
+            lv%bullet_char = symbol_char(at(d, k, c, "char"), lv%bullet_font)
+        end if
+        c = child(d, k, ppr, "buAutoNum")
+        if (c > 0) then
+            lv%bullet = .true.
+            lv%no_bullet = .false.
+            lv%bullet_char = "1."
+        end if
+        c = child(d, k, ppr, "buClr")
+        if (c > 0) lv%bullet_color = color_of(d, k, c)
+        c = child(d, k, ppr, "buSzPct")
+        if (c > 0) lv%bullet_size = real(num(at(d, k, c, "val"))) / 100000.0
+        e = child(d, k, ppr, "defRPr")
+        if (e > 0) call read_rpr(d, k, e, lv%rp)
+    end subroutine read_ppr
+
+    subroutine read_rpr(d, k, rpr, rp)
+        !! Run properties (a:rPr, a:defRPr, a:endParaRPr) over rp.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, rpr
+        type(rprops_t), intent(inout) :: rp
+        character(len=:), allocatable :: v
+        integer :: c
+        if (rpr <= 0) return
+        if (xml_has_attr(d%parts(k)%xml, rpr, "sz")) rp%size = nint(num(at(d, k, rpr, "sz")) / 50)
+        v = at(d, k, rpr, "b")
+        if (len(v) > 0) rp%bold = merge(1, 0, v == "1" .or. v == "true")
+        v = at(d, k, rpr, "i")
+        if (len(v) > 0) rp%italic = merge(1, 0, v == "1" .or. v == "true")
+        v = at(d, k, rpr, "u")
+        if (len(v) > 0) rp%underline = merge(0, 1, v == "none")
+        v = at(d, k, rpr, "strike")
+        if (len(v) > 0) rp%strike = merge(0, 1, v == "noStrike")
+        v = at(d, k, rpr, "cap")
+        if (len(v) > 0) then
+            rp%caps = merge(1, 0, v == "all")
+            rp%small_caps = merge(1, 0, v == "small")
+        end if
+        v = at(d, k, rpr, "baseline")
+        if (len(v) > 0) then
+            if (num(v) > 0) then
+                rp%valign = VALIGN_SUPER
+            else if (num(v) < 0) then
+                rp%valign = VALIGN_SUB
+            else
+                rp%valign = VALIGN_BASE
+            end if
+        end if
+        if (xml_has_attr(d%parts(k)%xml, rpr, "spc")) rp%spacing = nint(num(at(d, k, rpr, "spc")) / 5)
+        c = child(d, k, rpr, "latin")
+        if (c > 0) then
+            v = at(d, k, c, "typeface")
+            select case (v)
+            case ("+mj-lt")
+                rp%font = d%major_font
+            case ("+mn-lt")
+                rp%font = d%minor_font
+            case default
+                if (len(v) > 0) rp%font = v
+            end select
+        end if
+        c = child(d, k, rpr, "solidFill")
+        if (c > 0) rp%color = color_of(d, k, c)
+        c = child(d, k, rpr, "highlight")
+        if (c > 0) rp%highlight = color_of(d, k, c)
+    end subroutine read_rpr
+
+    ! --- slides --------------------------------------------------------------
+
+    function symbol_char(c, font) result(t)
+        !! A bullet character of a symbol font (Wingdings, Symbol) as the
+        !! Unicode character it shows.
+        character(*), intent(in) :: c, font
+        character(len=:), allocatable :: t
+        integer :: cp
+        t = c
+        if (len(c) == 0) return
+        cp = iachar(c(1:1))
+        if (cp >= 192 .and. len(c) >= 2) cp = iand(cp, 31) * 64 + iand(iachar(c(2:2)), 63)
+        select case (font)
+        case ("Wingdings", "Wingdings 2", "Wingdings 3")
+            if (cp < 256) t = bullet(utf8_encode(cp + 61440))
+        case ("Symbol")
+            t = symbol_unicode(c)
+        end select
+    end function symbol_char
+
+    subroutine note_font(d, family)
+        !! A font the presentation uses, with what PowerPoint draws when it
+        !! is not installed (Arial).
+        type(pptx_t), intent(inout) :: d
+        character(*), intent(in) :: family
+        integer :: j
+        if (len_trim(family) == 0) return
+        if (.not. allocated(d%font_names)) allocate (d%font_names(0), d%font_alts(0), d%font_classes(0), &
+            d%font_sigs(0), d%font_panose(0))
+        do j = 1, size(d%font_names)
+            if (trim(d%font_names(j)) == family) return
+        end do
+        d%font_names = [character(len=64) :: d%font_names, family]
+        d%font_alts = [character(len=64) :: d%font_alts, "Arial"]
+        d%font_classes = [character(len=64) :: d%font_classes, "auto"]
+        d%font_sigs = [d%font_sigs, .false.]
+        d%font_panose = [d%font_panose, .false.]
+    end subroutine note_font
+
+    subroutine read_slide(d, s, defaults)
+        !! Slide part s with its layout and master: its shapes in order.
+        type(pptx_t), intent(inout) :: d
+        integer, intent(in) :: s
+        type(style9_t), intent(in) :: defaults
+        integer :: layout, master, tree
+        type(slide_t) :: sl
+        type(status_t) :: st
+        type(slide_t), allocatable :: grown(:)
+        layout = part_of(d, target(d, s, "", REL_LAYOUT), st)
+        master = 0
+        if (layout > 0) master = part_of(d, target(d, layout, "", REL_MASTER), st)
+        if (master > 0) then
+            call read_theme(d, master)
+            call colour_map(d, master)
+        end if
+        d%slide_number = size(d%slides) + 1
+        allocate (sl%shapes(0))
+        sl%background = background(d, s, layout, master)
+        sl%hidden = at(d, s, d%parts(s)%xml%root, "show") == "0"
+        ! the master's and the layout's own shapes (not placeholders) first
+        if (master > 0 .and. at(d, layout, d%parts(layout)%xml%root, "showMasterSp") /= "0") then
+            tree = path(d, master, d%parts(master)%xml%root, [character(8) :: "cSld", "spTree"])
+            call shapes_of(d, master, tree, sl%shapes, layout, master, defaults, .true., [0.0d0, 0.0d0, 1.0d0, 1.0d0])
+        end if
+        if (layout > 0) then
+            tree = path(d, layout, d%parts(layout)%xml%root, [character(8) :: "cSld", "spTree"])
+            call shapes_of(d, layout, tree, sl%shapes, layout, master, defaults, .true., [0.0d0, 0.0d0, 1.0d0, 1.0d0])
+        end if
+        tree = path(d, s, d%parts(s)%xml%root, [character(8) :: "cSld", "spTree"])
+        call shapes_of(d, s, tree, sl%shapes, layout, master, defaults, .false., [0.0d0, 0.0d0, 1.0d0, 1.0d0])
+        allocate (grown(size(d%slides) + 1))
+        grown(1:size(d%slides)) = d%slides
+        grown(size(grown)) = sl
+        call move_alloc(grown, d%slides)
+    end subroutine read_slide
+
+    subroutine colour_map(d, master)
+        !! The master's p:clrMap: which theme colours tx1, bg1, tx2, bg2 are.
+        type(pptx_t), intent(inout) :: d
+        integer, intent(in) :: master
+        integer :: m
+        m = child(d, master, d%parts(master)%xml%root, "clrMap")
+        if (m <= 0) return
+        if (len(at(d, master, m, "tx1")) > 0) d%clr_map(1) = at(d, master, m, "tx1")
+        if (len(at(d, master, m, "bg1")) > 0) d%clr_map(2) = at(d, master, m, "bg1")
+        if (len(at(d, master, m, "tx2")) > 0) d%clr_map(3) = at(d, master, m, "tx2")
+        if (len(at(d, master, m, "bg2")) > 0) d%clr_map(4) = at(d, master, m, "bg2")
+    end subroutine colour_map
+
+    integer function background(d, s, layout, master) result(c)
+        !! The first solid background of the slide, its layout or master.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: s, layout, master
+        integer :: parts(3), j, bg, f
+        c = int(z'FFFFFF')
+        parts = [s, layout, master]
+        do j = 1, 3
+            if (parts(j) <= 0) cycle
+            bg = path(d, parts(j), d%parts(parts(j))%xml%root, [character(8) :: "cSld", "bg"])
+            if (bg <= 0) cycle
+            f = path(d, parts(j), bg, [character(8) :: "bgPr", "solidFill"])
+            if (f > 0) then
+                c = color_of(d, parts(j), f)
+                return
+            end if
+            f = child(d, parts(j), bg, "bgRef")
+            if (f > 0) then
+                c = color_of(d, parts(j), f)
+                if (c >= 0) return
+                c = int(z'FFFFFF')
+            end if
+        end do
+    end function background
+
+    recursive subroutine shapes_of(d, k, tree, list, layout, master, defaults, decoration, tf)
+        !! The shapes of a shape tree (or group) of part k appended to list;
+        !! on masters and layouts (`decoration`) only those that are no
+        !! placeholders. tf maps child coordinates: offset x, y and scale.
+        type(pptx_t), intent(inout) :: d
+        integer, intent(in) :: k, tree, layout, master
+        integer, allocatable, intent(inout) :: list(:)
+        type(style9_t), intent(in) :: defaults
+        logical, intent(in) :: decoration
+        real(8), intent(in) :: tf(4)
+        integer :: c, ph, sh, x, off, ext, choff, chext
+        real(8) :: g(4)
+        character(len=:), allocatable :: local
+        if (tree <= 0) return
+        c = d%parts(k)%xml%nodes(tree)%first
+        do while (c > 0)
+            if (d%parts(k)%xml%nodes(c)%kind == XML_ELEMENT) then
+                local = xml_local(d%parts(k)%xml, c)
+                select case (local)
+                case ("sp", "cxnSp", "pic")
+                    ph = placeholder(d, k, c)
+                    if (.not. (decoration .and. ph > 0)) then
+                        sh = shape(d, k, c, layout, master, defaults, tf)
+                        if (sh > 0) list = [list, sh]
+                    end if
+                case ("grpSp")
+                    x = path(d, k, c, [character(8) :: "grpSpPr", "xfrm"])
+                    g = tf
+                    if (x > 0) then
+                        off = child(d, k, x, "off")
+                        ext = child(d, k, x, "ext")
+                        choff = child(d, k, x, "chOff")
+                        chext = child(d, k, x, "chExt")
+                        if (off > 0 .and. ext > 0 .and. choff > 0 .and. chext > 0) then
+                            ! child point p maps to off + (p - chOff) * ext / chExt
+                            g(3) = tf(3) * num(at(d, k, ext, "cx")) / max(1.0d0, num(at(d, k, chext, "cx")))
+                            g(4) = tf(4) * num(at(d, k, ext, "cy")) / max(1.0d0, num(at(d, k, chext, "cy")))
+                            g(1) = tf(1) + tf(3) * num(at(d, k, off, "x")) - g(3) * num(at(d, k, choff, "x"))
+                            g(2) = tf(2) + tf(4) * num(at(d, k, off, "y")) - g(4) * num(at(d, k, choff, "y"))
+                        end if
+                    end if
+                    call shapes_of(d, k, c, list, layout, master, defaults, decoration, g)
+                end select
+            end if
+            c = d%parts(k)%xml%nodes(c)%next
+        end do
+    end subroutine shapes_of
+
+    integer function placeholder(d, k, sp) result(ph)
+        !! The p:ph element of a shape, 0 for none.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, sp
+        integer :: nv
+        character(len=:), allocatable :: name
+        ph = 0
+        nv = d%parts(k)%xml%nodes(sp)%first
+        do while (nv > 0)
+            if (d%parts(k)%xml%nodes(nv)%kind == XML_ELEMENT) then
+                name = xml_local(d%parts(k)%xml, nv)
+                if (len(name) >= 2) then
+                    if (name(1:2) == "nv") exit
+                end if
+            end if
+            nv = d%parts(k)%xml%nodes(nv)%next
+        end do
+        if (nv <= 0) return
+        ph = path(d, k, nv, [character(8) :: "nvPr", "ph"])
+    end function placeholder
+
+    integer function matching(d, k, ph) result(sp)
+        !! The placeholder shape of part k matching placeholder ph of another
+        !! part: by index, else by type.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k
+        integer, intent(in) :: ph(2)
+        integer :: tree, c, p
+        character(len=:), allocatable :: ty, idx, ty0, idx0
+        sp = 0
+        if (k <= 0) return
+        ty0 = at(d, ph(1), ph(2), "type")
+        idx0 = at(d, ph(1), ph(2), "idx")
+        if (len(ty0) == 0) ty0 = "body"
+        tree = path(d, k, d%parts(k)%xml%root, [character(8) :: "cSld", "spTree"])
+        ! by index first, then by type
+        c = d%parts(k)%xml%nodes(tree)%first
+        do while (c > 0)
+            if (d%parts(k)%xml%nodes(c)%kind == XML_ELEMENT) then
+                p = placeholder(d, k, c)
+                if (p > 0 .and. len(idx0) > 0) then
+                    idx = at(d, k, p, "idx")
+                    if (idx == idx0) then
+                        sp = c
+                        return
+                    end if
+                end if
+            end if
+            c = d%parts(k)%xml%nodes(c)%next
+        end do
+        c = d%parts(k)%xml%nodes(tree)%first
+        do while (c > 0)
+            if (d%parts(k)%xml%nodes(c)%kind == XML_ELEMENT) then
+                p = placeholder(d, k, c)
+                if (p > 0) then
+                    ty = at(d, k, p, "type")
+                    if (len(ty) == 0) ty = "body"
+                    if (ty == ty0 .or. (ty0 == "ctrTitle" .and. ty == "title") .or. &
+                        (ty0 == "subTitle" .and. ty == "body") .or. (ty0 == "obj" .and. ty == "body")) then
+                        sp = c
+                        return
+                    end if
+                end if
+            end if
+            c = d%parts(k)%xml%nodes(c)%next
+        end do
+    end function matching
+
+    integer function shape(d, k, sp, layout, master, defaults, tf) result(n)
+        !! Shape element sp of part k as a model shape, 0 if it shows nothing.
+        type(pptx_t), intent(inout) :: d
+        integer, intent(in) :: k, sp, layout, master
+        type(style9_t), intent(in) :: defaults
+        real(8), intent(in) :: tf(4)
+        type(shape_t) :: s
+        type(style9_t) :: st9
+        integer :: ph, lsp, msp, x, spr, geom, f, ln, tx, body, blip
+        character(len=:), allocatable :: ty, prst
+        integer :: chain(3, 2), j
+        ph = placeholder(d, k, sp)
+        lsp = 0
+        msp = 0
+        if (ph > 0) then
+            if (k /= layout) lsp = matching(d, layout, [k, ph])
+            if (lsp > 0) then
+                msp = matching(d, master, [layout, placeholder(d, layout, lsp)])
+            else
+                msp = matching(d, master, [k, ph])
+            end if
+        end if
+        ! the frame: the shape's own, else its layout's, else its master's
+        chain(:, 1) = [k, layout, master]
+        chain(:, 2) = [sp, lsp, msp]
+        x = 0
+        do j = 1, 3
+            if (chain(j, 2) <= 0) cycle
+            x = xfrm(d, chain(j, 1), chain(j, 2))
+            if (x > 0) then
+                s%x = nint(tf(1) + tf(3) * num(at(d, chain(j, 1), child(d, chain(j, 1), x, "off"), "x")), int64)
+                s%y = nint(tf(2) + tf(4) * num(at(d, chain(j, 1), child(d, chain(j, 1), x, "off"), "y")), int64)
+                s%cx = nint(tf(3) * num(at(d, chain(j, 1), child(d, chain(j, 1), x, "ext"), "cx")), int64)
+                s%cy = nint(tf(4) * num(at(d, chain(j, 1), child(d, chain(j, 1), x, "ext"), "cy")), int64)
+                s%rotation = real(num(at(d, chain(j, 1), x, "rot"))) / 60000.0
+                s%flip_h = at(d, chain(j, 1), x, "flipH") == "1"
+                s%flip_v = at(d, chain(j, 1), x, "flipV") == "1"
+                exit
+            end if
+        end do
+        n = 0
+        if (x <= 0) return
+        spr = child(d, k, sp, "spPr")
+        s%kind = SHAPE_RECT
+        geom = child(d, k, spr, "prstGeom")
+        if (geom > 0) then
+            prst = at(d, k, geom, "prst")
+            select case (prst)
+            case ("ellipse"); s%kind = SHAPE_ELLIPSE
+            case ("roundRect"); s%kind = SHAPE_ROUND_RECT
+            case ("line", "straightConnector1"); s%kind = SHAPE_LINE
+            case ("rect"); s%kind = SHAPE_RECT
+            case default; s%kind = SHAPE_OTHER
+            end select
+        end if
+        s%fill = -1
+        f = child(d, k, spr, "solidFill")
+        if (f > 0) s%fill = color_of(d, k, f)
+        if (f == 0 .and. child(d, k, spr, "noFill") == 0) then
+            ! a placeholder's fill from its layout's or master's
+            if (lsp > 0) then
+                f = path(d, layout, lsp, [character(10) :: "spPr", "solidFill"])
+                if (f > 0) s%fill = color_of(d, layout, f)
+            end if
+            if (f == 0 .and. msp > 0) then
+                f = path(d, master, msp, [character(10) :: "spPr", "solidFill"])
+                if (f > 0) s%fill = color_of(d, master, f)
+            end if
+        end if
+        if (f == 0 .and. child(d, k, spr, "noFill") == 0) then
+            ! a style's fill reference
+            f = path(d, k, sp, [character(8) :: "style", "fillRef"])
+            if (f > 0) then
+                if (num(at(d, k, f, "idx")) > 0) s%fill = color_of(d, k, f)
+            end if
+        end if
+        s%line = -1
+        ln = child(d, k, spr, "ln")
+        if (ln > 0) then
+            if (xml_has_attr(d%parts(k)%xml, ln, "w")) s%line_w = int(num(at(d, k, ln, "w")), int64)
+            f = child(d, k, ln, "solidFill")
+            if (f > 0) s%line = color_of(d, k, f)
+        else if (xml_local(d%parts(k)%xml, sp) /= "pic") then
+            f = path(d, k, sp, [character(8) :: "style", "lnRef"])
+            if (f > 0) then
+                if (num(at(d, k, f, "idx")) > 0) s%line = color_of(d, k, f)
+            end if
+        end if
+        if (xml_local(d%parts(k)%xml, sp) == "pic") then
+            s%kind = SHAPE_PICTURE
+            blip = path(d, k, sp, [character(8) :: "blipFill", "blip"])
+            if (blip > 0) s%image = target(d, k, at(d, k, blip, "r:embed"))
+        end if
+        ! the text: master's, layout's and the shape's list styles over the
+        ! master's title, body or other style over the presentation's
+        tx = child(d, k, sp, "txBody")
+        if (tx > 0) then
+            st9 = defaults
+            ty = ""
+            if (ph > 0) ty = at(d, k, ph, "type")
+            if (master > 0) then
+                if (ph > 0 .and. (ty == "title" .or. ty == "ctrTitle")) then
+                    call read_style(d, master, path(d, master, d%parts(master)%xml%root, &
+                        [character(10) :: "txStyles", "titleStyle"]), st9)
+                else if (ph > 0 .and. ty /= "dt" .and. ty /= "ftr" .and. ty /= "sldNum") then
+                    call read_style(d, master, path(d, master, d%parts(master)%xml%root, &
+                        [character(10) :: "txStyles", "bodyStyle"]), st9)
+                else
+                    call read_style(d, master, path(d, master, d%parts(master)%xml%root, &
+                        [character(10) :: "txStyles", "otherStyle"]), st9)
+                end if
+            end if
+            if (msp > 0) call read_style(d, master, path(d, master, msp, [character(8) :: "txBody", "lstStyle"]), st9)
+            if (lsp > 0) call read_style(d, layout, path(d, layout, lsp, [character(8) :: "txBody", "lstStyle"]), st9)
+            call read_style(d, k, child(d, k, tx, "lstStyle"), st9)
+            body = child(d, k, tx, "bodyPr")
+            call body_props(d, master, msp, s)
+            call body_props(d, layout, lsp, s)
+            call body_props(d, k, sp, s)
+            allocate (s%blocks(0))
+            call paragraphs(d, k, tx, st9, s)
+        end if
+        if (s%fill < 0 .and. s%line < 0 .and. s%kind /= SHAPE_PICTURE) then
+            if (.not. allocated(s%blocks)) return
+            if (size(s%blocks) == 0) return
+        end if
+        n = doc_add_shape(d, s)
+    end function shape
+
+    integer function xfrm(d, k, sp) result(x)
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, sp
+        x = path(d, k, sp, [character(8) :: "spPr", "xfrm"])
+        if (x == 0) x = path(d, k, sp, [character(8) :: "xfrm"])
+    end function xfrm
+
+    subroutine body_props(d, k, sp, s)
+        !! a:bodyPr of shape sp (if any) over s: insets, anchor, wrapping and
+        !! the fitted scale.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, sp
+        type(shape_t), intent(inout) :: s
+        integer :: b, f
+        character(len=:), allocatable :: v
+        if (k <= 0 .or. sp <= 0) return
+        b = path(d, k, sp, [character(8) :: "txBody", "bodyPr"])
+        if (b <= 0) return
+        if (xml_has_attr(d%parts(k)%xml, b, "lIns")) s%insets(1) = int(num(at(d, k, b, "lIns")), int64)
+        if (xml_has_attr(d%parts(k)%xml, b, "tIns")) s%insets(2) = int(num(at(d, k, b, "tIns")), int64)
+        if (xml_has_attr(d%parts(k)%xml, b, "rIns")) s%insets(3) = int(num(at(d, k, b, "rIns")), int64)
+        if (xml_has_attr(d%parts(k)%xml, b, "bIns")) s%insets(4) = int(num(at(d, k, b, "bIns")), int64)
+        v = at(d, k, b, "anchor")
+        select case (v)
+        case ("t"); s%anchor = ANCHOR_TOP
+        case ("ctr"); s%anchor = ANCHOR_MIDDLE
+        case ("b"); s%anchor = ANCHOR_BOTTOM
+        end select
+        v = at(d, k, b, "wrap")
+        if (len(v) > 0) s%wrap = v /= "none"
+        f = child(d, k, b, "normAutofit")
+        if (f > 0) then
+            if (xml_has_attr(d%parts(k)%xml, f, "fontScale")) s%font_scale = real(num(at(d, k, f, "fontScale"))) / 100000.0
+            if (xml_has_attr(d%parts(k)%xml, f, "lnSpcReduction")) &
+                s%line_reduction = real(num(at(d, k, f, "lnSpcReduction"))) / 100000.0
+        end if
+    end subroutine body_props
+
+    subroutine paragraphs(d, k, tx, st9, s)
+        !! The a:p of text body tx as model paragraphs of shape s.
+        type(pptx_t), intent(inout) :: d
+        integer, intent(in) :: k, tx
+        type(style9_t), intent(in) :: st9
+        type(shape_t), intent(inout) :: s
+        integer :: p, ppr, lvn, c, r, para
+        type(level_t) :: lv
+        type(rprops_t) :: rp
+        character(len=:), allocatable :: text
+        p = d%parts(k)%xml%nodes(tx)%first
+        do while (p > 0)
+            if (d%parts(k)%xml%nodes(p)%kind == XML_ELEMENT) then
+                if (xml_local(d%parts(k)%xml, p) == "p") then
+                    ppr = child(d, k, p, "pPr")
+                    lvn = 1
+                    if (ppr > 0) then
+                        if (xml_has_attr(d%parts(k)%xml, ppr, "lvl")) lvn = nint(num(at(d, k, ppr, "lvl"))) + 1
+                    end if
+                    lvn = max(1, min(9, lvn))
+                    lv = st9%lvl(lvn)
+                    call read_ppr(d, k, ppr, lv)
+                    if (lv%rp%size == UNSET) lv%rp%size = 36
+                    if (len_trim(lv%rp%font) == 0) lv%rp%font = d%minor_font
+                    lv%rp%size = max(2, nint(lv%rp%size * s%font_scale))
+                    call finish(lv, lv%rp%size, s%line_reduction)
+                    call note_font(d, trim(lv%rp%font))
+                    para = doc_add_para(d, lv%pp, lv%rp)
+                    d%paras(para)%part = k
+                    d%paras(para)%node = p
+                    if (lv%bullet .and. .not. lv%no_bullet .and. has_text(p)) then
+                        d%paras(para)%label = lv%bullet_char
+                        d%paras(para)%label_rp = lv%rp
+                        if (lv%bullet_color >= 0) d%paras(para)%label_rp%color = lv%bullet_color
+                        d%paras(para)%label_rp%size = max(2, nint(lv%rp%size * lv%bullet_size))
+                        d%paras(para)%label_suffix = "tab"
+                    end if
+                    c = d%parts(k)%xml%nodes(p)%first
+                    do while (c > 0)
+                        if (d%parts(k)%xml%nodes(c)%kind == XML_ELEMENT) then
+                            select case (xml_local(d%parts(k)%xml, c))
+                            case ("r", "fld")
+                                rp = lv%rp
+                                call read_rpr(d, k, child(d, k, c, "rPr"), rp)
+                                if (child(d, k, c, "rPr") > 0) then
+                                    if (xml_has_attr(d%parts(k)%xml, child(d, k, c, "rPr"), "sz")) &
+                                        rp%size = max(2, nint(rp%size * s%font_scale))
+                                end if
+                                text = xml_content(d%parts(k)%xml, child(d, k, c, "t"))
+                                if (xml_local(d%parts(k)%xml, c) == "fld") then
+                                    if (at(d, k, c, "type") == "slidenum") text = itoa(d%slide_number)
+                                end if
+                                call note_font(d, trim(rp%font))
+                                r = doc_add_run(d, RUN_TEXT, text, rp)
+                                d%runs(r)%part = k
+                                d%runs(r)%node = c
+                            case ("br")
+                                r = doc_add_run(d, RUN_BREAK, "", lv%rp)
+                            end select
+                        end if
+                        c = d%parts(k)%xml%nodes(c)%next
+                    end do
+                    d%paras(para)%n_runs = d%n_runs - d%paras(para)%first_run + 1
+                    call doc_add_block(d, BLOCK_PARA, para, s%blocks)
+                end if
+            end if
+            p = d%parts(k)%xml%nodes(p)%next
+        end do
+    contains
+        logical function has_text(p)
+            integer, intent(in) :: p
+            integer :: e
+            has_text = .false.
+            e = d%parts(k)%xml%nodes(p)%first
+            do while (e > 0)
+                if (d%parts(k)%xml%nodes(e)%kind == XML_ELEMENT) then
+                    if (xml_local(d%parts(k)%xml, e) == "r" .or. xml_local(d%parts(k)%xml, e) == "fld") then
+                        if (len(xml_content(d%parts(k)%xml, e)) > 0) has_text = .true.
+                    end if
+                end if
+                e = d%parts(k)%xml%nodes(e)%next
+            end do
+        end function has_text
+    end subroutine paragraphs
+
+    subroutine finish(lv, size, reduction)
+        !! Spacing given as shares of the line made twips at the level's size;
+        !! line spacing in percent, less a fitted body's reduction.
+        type(level_t), intent(inout) :: lv
+        integer, intent(in) :: size
+        real, intent(in) :: reduction
+        real :: pct
+        ! percent of the line (1.2 times the size) in twips
+        if (lv%pp%space_before /= UNSET .and. lv%pp%space_before < 0) &
+            lv%pp%space_before = nint(-lv%pp%space_before / 100.0 * 1.2 * size * 10)
+        if (lv%pp%space_after /= UNSET .and. lv%pp%space_after < 0) &
+            lv%pp%space_after = nint(-lv%pp%space_after / 100.0 * 1.2 * size * 10)
+        if (lv%pp%space_before == UNSET) lv%pp%space_before = 0
+        if (lv%pp%space_after == UNSET) lv%pp%space_after = 0
+        if (lv%pp%line_rule /= LINE_EXACT) then
+            pct = 1.0
+            if (lv%line_pct > 0) pct = lv%line_pct / 100000.0
+            pct = max(0.1, pct - reduction)
+            lv%pp%line = nint(240 * pct)
+            lv%pp%line_rule = LINE_AUTO
+        end if
+        if (lv%pp%ind_left == UNSET) lv%pp%ind_left = 0
+        if (lv%pp%ind_first == UNSET) lv%pp%ind_first = 0
+        if (lv%pp%align == UNSET) lv%pp%align = ALIGN_LEFT
+    end subroutine finish
+
+    pure function itoa(v) result(s)
+        integer, intent(in) :: v
+        character(len=:), allocatable :: s
+        character(len=16) :: b
+        write (b, '(i0)') v
+        s = trim(b)
+    end function itoa
+
+end module ooxml_pptx

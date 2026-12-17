@@ -7,6 +7,7 @@ module fortooxml
     use ooxml_docx
     use ooxml_math
     use ooxml_omml
+    use ooxml_pptx
     use ooxml_edit
     implicit none
     public

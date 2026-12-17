@@ -1,7 +1,7 @@
 # fortooxml
 
 Office Open XML (OOXML) packages in Fortran: docx and xlsx files read and
-patched without loss, pptx later. A program changes the paragraphs, runs or
+patched without loss, pptx presentations read. A program changes the paragraphs, runs or
 cells it means to change, and every other part of the package stays
 byte-identical. Changes
 can be written as Word tracked changes. fortooxml builds on
@@ -28,6 +28,13 @@ in the part's XML as an anchor, so an edit can patch exactly that element with
 `xml_serialize(doc, patches)` and save the package with every other part
 copied unchanged (`package_replace`, `package_save`). `ooxml_sample` generates
 a document with every element the reader handles, for tests.
+
+PowerPoint presentations (`pptx_open`) become slides of shapes in the same
+model: frames, geometry, fills and outlines, pictures, groups, and text bodies
+whose paragraphs and runs take PowerPoint's chain of text styles (the
+presentation's default, the master's title, body or other style by level, the
+master's and layout's placeholders, the shape's list style), with theme fonts,
+scheme colours through the master's colour map, fitted text and slide numbers.
 
 Status: X1 and the reading part of X2 are done and build with gfortran and
 LFortran. [PLAN.md](PLAN.md) gives the delivery order.
