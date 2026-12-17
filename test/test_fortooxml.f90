@@ -29,6 +29,7 @@ program test_fortooxml
     call check_vml_and_breaks()
     call check_toc_links()
     call check_nary_limits()
+    call check_presentation()
     call check_helpy()
     write (*, '(a, i0, a, i0, a)') "fortooxml: ", checked, " checks, ", failures, " failures"
     if (failures > 0) error stop 1
@@ -1039,6 +1040,61 @@ contains
             end associate
         end associate
     end subroutine check_nary_limits
+
+    subroutine check_presentation()
+        !! A presentation of one slide with a filled shape holding a bulleted
+        !! paragraph of a bold run: the slide size, the shape's frame, fill
+        !! and text, the run's size and the bullet.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        use fortdoc, only: SHAPE_RECT
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d
+        type(status_t) :: st
+        integer :: sh, p
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<Relationships xmlns="http://schemas.openxmlformats.org/' // &
+            'package/2006/relationships"><Relationship Id="rId1" Type="' // RELS // 'officeDocument" ' // &
+            'Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes('<Relationships xmlns="http://schemas.' // &
+            'openxmlformats.org/package/2006/relationships"><Relationship Id="rId2" Type="' // RELS // 'slide" ' // &
+            'Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>' // &
+            '<a:off x="914400" y="457200"/><a:ext cx="1828800" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/>' // &
+            '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></p:spPr><p:txBody><a:bodyPr anchor="ctr"/>' // &
+            '<a:p><a:pPr marL="342900" indent="-342900"><a:buChar char="' // achar(226) // achar(128) // &
+            achar(162) // '"/></a:pPr><a:r><a:rPr sz="2400" b="1"/><a:t>Hello</a:t></a:r></a:p></p:txBody>' // &
+            '</p:sp></p:spTree></p:cSld></p:sld>'))
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        call check(st%ok(), "a presentation opens")
+        if (.not. st%ok()) return
+        call check(size(d%slides) == 1 .and. d%slide_w == 9144000 .and. d%slide_h == 6858000, &
+            "one slide of 10 by 7.5 inches")
+        if (size(d%slides) /= 1) return
+        call check(size(d%slides(1)%shapes) == 1, "one shape")
+        if (size(d%slides(1)%shapes) /= 1) return
+        sh = d%slides(1)%shapes(1)
+        call check(d%shapes(sh)%kind == SHAPE_RECT .and. d%shapes(sh)%x == 914400 .and. &
+            d%shapes(sh)%cx == 1828800 .and. d%shapes(sh)%fill == int(z'FF0000') .and. d%shapes(sh)%anchor == 1, &
+            "its frame, fill and anchor")
+        p = d%blocks(d%shapes(sh)%blocks(1))%index
+        call check(d%runs(d%paras(p)%first_run)%text == "Hello" .and. d%runs(d%paras(p)%first_run)%rp%size == 48 &
+            .and. d%runs(d%paras(p)%first_run)%rp%bold == 1, "a bold run of 24 pt")
+        call check(d%paras(p)%label == achar(226) // achar(128) // achar(162) .and. d%paras(p)%pp%ind_left == 540 &
+            .and. d%paras(p)%pp%ind_first == -540, "a bullet at the hanging indent")
+    end subroutine check_presentation
 
     subroutine check_toc_links()
         !! Hyperlinks of a table of contents (paragraph style "toc 1") show

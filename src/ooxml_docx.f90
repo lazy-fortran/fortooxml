@@ -121,6 +121,7 @@ module ooxml_docx
         RUN_TEXT, RUN_TAB, RUN_BREAK, RUN_PAGE_BREAK, RUN_IMAGE, RUN_BOX, RUN_MATH, RUN_COLUMN_BREAK, &
         BLOCK_PARA, BLOCK_TABLE, CHANGE_NONE, CHANGE_INSERT, CHANGE_DELETE, VMERGE_NONE, VMERGE_RESTART, &
         VMERGE_CONTINUE, WIDTH_AUTO, WIDTH_TWIPS, WIDTH_PCT
+    public :: bullet, symbol_unicode
     public :: docx_open, docx_open_file, docx_load, docx_para_text, docx_body_paras, docx_font, rel_target, &
         docx_font_alternative, docx_font_ea, docx_font_ea_default, docx_font_cs
 
