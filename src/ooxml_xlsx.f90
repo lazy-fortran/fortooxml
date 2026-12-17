@@ -800,7 +800,9 @@ contains
                             a = x%nodes(a)%next
                             cycle
                         end if
-                        call package_part(d%pkg, target_of(drels, attr0(x, t, "r:id")), text, st)
+                        ! the chart's part, which draws it as a picture
+                        sh%image = target_of(drels, attr0(x, t, "r:id"))
+                        call package_part(d%pkg, sh%image, text, st)
                         if (.not. st%ok()) then
                             a = x%nodes(a)%next
                             cycle

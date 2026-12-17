@@ -1209,7 +1209,8 @@ contains
                 associate (sh => d%shapes(s%shapes(1)))
                     call check(sh%kind == SHAPE_CHART .and. sh%x == 106 * 12700 .and. sh%y == 30 * 12700 .and. &
                         sh%cx == 95 * 12700 .and. sh%cy == 30 * 12700, "the chart's frame from its anchor cells")
-                    call check(d%charts(sh%chart)%kind == CHART_PIE, "the chart read")
+                    call check(d%charts(sh%chart)%kind == CHART_PIE .and. sh%image == "xl/charts/chart1.xml", &
+                        "the chart read, its part named")
                 end associate
             end if
         end associate
@@ -1234,6 +1235,8 @@ contains
             c%series(1)%point_fill(1) == int(z'223962'), "series and point colours")
         call check(c%title == "Sales" .and. c%legend == LEGEND_BOTTOM .and. c%overlap == 100, &
             "title, legend, stacked bars overlap")
+        call check(c%series(1)%idx == 0 .and. c%series(2)%idx == 1 .and. .not. c%numeric_categories, &
+            "series indices, text categories")
         call check(.not. c%val_axis%auto_max .and. c%val_axis%max == 10d0 .and. c%val_axis%gridlines .and. &
             .not. c%cat_axis%gridlines, "the value axis's maximum and gridlines")
         call chart_read(PIE_CHART(), theme, c, st)
