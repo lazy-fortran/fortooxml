@@ -400,7 +400,7 @@ contains
         !! or a PANOSE number; else Cambria, also for roman, swiss and modern
         !! ones. (Word matches some signatures with other fonts, such as
         !! Helvetica Neue's with Sylfaen.)
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         character(*), intent(in) :: family
         character(len=:), allocatable :: alt
         integer :: k
@@ -2860,7 +2860,7 @@ contains
     function docx_font(d, rp) result(family)
         !! Family of a run's font, theme fonts resolved (also for properties
         !! not resolved at parsing, such as a paragraph mark's).
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         type(rprops_t), intent(in) :: rp
         character(len=:), allocatable :: family
         family = trim(rp%font)
@@ -2872,7 +2872,7 @@ contains
         !! Family of a run's Chinese, Japanese and Korean characters: its East
         !! Asian font, else the theme's for the document's East Asian
         !! language, else Windows' standard font of that language.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         type(rprops_t), intent(in) :: rp
         character(len=:), allocatable :: family
         family = trim(rp%font_ea)
@@ -2883,7 +2883,7 @@ contains
         !! Family of a run's right-to-left text and its Arabic and Hebrew
         !! characters: its complex-script font, the theme's for a theme slot,
         !! else Times New Roman, Word's default.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         type(rprops_t), intent(in) :: rp
         character(len=:), allocatable :: family
         family = trim(rp%font_cs)
@@ -2896,7 +2896,7 @@ contains
         !! The font Word links for Chinese, Japanese and Korean characters a
         !! run's own font lacks: the theme's minor font of the East Asian
         !! language's script, else Windows' standard font of the language.
-        type(docx_t), intent(in) :: d
+        class(document_t), intent(in) :: d
         type(rprops_t), intent(in) :: rp
         character(len=:), allocatable :: family, lang
         integer :: slot
