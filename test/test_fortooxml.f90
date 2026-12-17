@@ -163,6 +163,7 @@ contains
             "list indents from the numbering level")
         bul = body(8)
         call check(d%paras(bul)%label == utf8_encode(8226), "Symbol bullet becomes U+2022")
+        call check(trim(d%paras(bul)%label_face) == "Symbol", "the bullet's own font is kept for its line")
         tb = 0
         do k = 1, size(d%body)
             if (d%blocks(d%body(k))%kind == BLOCK_TABLE) tb = d%blocks(d%body(k))%index
