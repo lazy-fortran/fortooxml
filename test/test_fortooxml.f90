@@ -897,6 +897,7 @@ contains
             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
             '<Relationship Id="rId1" Type="' // RELS // 'image" Target="media/a.png"/>' // &
             '<Relationship Id="rId2" Type="' // RELS // 'settings" Target="settings.xml"/>' // &
+            '<Relationship Id="rId3" Type="' // RELS // 'chart" Target="charts/chart1.xml"/>' // &
             '</Relationships>'))
         call zip_add(z, "word/settings.xml", str_to_bytes('<?xml version="1.0"?><w:settings ' // NSW // &
             '><w:autoHyphenation/><w:hyphenationZone w:val="425"/><w:doNotHyphenateCaps/>' // &
@@ -920,10 +921,19 @@ contains
             'microsoft.com/office/word/2010/wordprocessingShape"><wps:spPr><a:gradFill><a:gsLst><a:gs ' // &
             'pos="0"><a:srgbClr val="000000"/></a:gs><a:gs pos="100000"><a:srgbClr val="FFFFFF"/></a:gs>' // &
             '</a:gsLst></a:gradFill></wps:spPr></wps:wsp></a:graphicData></a:graphic></wp:anchor>' // &
-            '</w:drawing></w:r></w:p></w:body></w:document>'))
+            '</w:drawing></w:r></w:p><w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.' // &
+            'openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="5486400" ' // &
+            'cy="3200400"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' // &
+            '<a:graphicData><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId3"/>' // &
+            '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:body></w:document>'))
         call zip_finish(z, bytes)
         call docx_open(bytes, d, st)
         call check(st%ok(), "a document with VML opens")
+        associate (r => d%runs(d%paras(d%n_paras)%first_run))
+            call check(r%kind == RUN_IMAGE .and. r%image == "word/charts/chart1.xml" .and. r%cx == 5486400, &
+                "a chart as a picture of its chart part")
+        end associate
         if (.not. st%ok()) return
         call check(d%paras(1)%mark_change == CHANGE_DELETE .and. d%paras(2)%mark_change == CHANGE_NONE, &
             "a deleted paragraph mark")
@@ -934,7 +944,7 @@ contains
         box = 0
         do j = 1, d%n_runs
             if (d%runs(j)%kind == RUN_BOX) box = j
-            if (d%runs(j)%kind == RUN_IMAGE) pic = j
+            if (d%runs(j)%kind == RUN_IMAGE .and. pic == 0) pic = j
             if (d%runs(j)%kind == RUN_COLUMN_BREAK) colbr = j
         end do
         call check(colbr > 0, "a column break")

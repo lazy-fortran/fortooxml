@@ -1605,7 +1605,8 @@ contains
     end subroutine parse_pict
 
     subroutine parse_drawing(d, part, drawing, rp, r, link)
-        !! An inline or anchored picture: its extent and the image part of its blip.
+        !! An inline or anchored picture: its extent and the image part of its
+        !! blip, or the chart part of a chart, which the application draws.
         type(docx_t), intent(inout) :: d
         integer, intent(in) :: part, drawing, r
         type(rprops_t), intent(in) :: rp
@@ -1640,6 +1641,11 @@ contains
                         blip = k
                         exit
                     end if
+                    ! a chart: its chart part stands for the picture
+                    if (xml_local(x, k) == "chart" .and. xml_has_attr(x, k, "id")) then
+                        blip = k
+                        exit
+                    end if
                 end if
                 if (k > holder .and. .not. inside(x, k, holder)) exit
             end do
@@ -1647,7 +1653,11 @@ contains
                 call shape_box(d, part, holder, ext, rp, r, link)
                 return
             end if
-            target = rel_target(d, part, xml_attr(x, blip, "embed"))
+            if (xml_local(x, blip) == "chart") then
+                target = rel_target(d, part, xml_attr(x, blip, "id"))
+            else
+                target = rel_target(d, part, xml_attr(x, blip, "embed"))
+            end if
             call add_run(d, RUN_IMAGE, "", rp, part, r, link)
             d%runs(d%n_runs)%image = target
             d%runs(d%n_runs)%floating = xml_local(x, holder) == "anchor"
