@@ -23,7 +23,7 @@ module ooxml_math
         logical :: normal = .false.             ! M_TEXT normal text (m:nor), spaces kept
         ! M_TEXT math alphabet (m:scr): roman, script, fraktur, double-struck,
         ! sans-serif, monospace
-        character(len=12) :: script = "roman"
+        character(len=16) :: script = "roman"
         logical :: bold = .false.
         logical :: below = .false.              ! limits under/over (nary undOvr), bar/group below
         ! nary without m:limLoc: Word's default, under and over for sums and
