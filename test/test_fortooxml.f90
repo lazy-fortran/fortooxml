@@ -906,7 +906,14 @@ contains
             '<Relationship Id="rId1" Type="' // RELS // 'image" Target="media/a.png"/>' // &
             '<Relationship Id="rId2" Type="' // RELS // 'settings" Target="settings.xml"/>' // &
             '<Relationship Id="rId3" Type="' // RELS // 'chart" Target="charts/chart1.xml"/>' // &
-            '</Relationships>'))
+            '<Relationship Id="rId4" Type="' // RELS // 'diagramData" Target="diagrams/data1.xml"/>' // &
+            '<Relationship Id="rId5" Type="http://schemas.microsoft.com/office/2007/relationships/' // &
+            'diagramDrawing" Target="diagrams/drawing1.xml"/></Relationships>'))
+        call zip_add(z, "word/diagrams/data1.xml", str_to_bytes('<?xml version="1.0"?><dgm:dataModel ' // &
+            'xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:extLst><a:ext ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dsp:dataModelExt xmlns:dsp=' // &
+            '"http://schemas.microsoft.com/office/drawing/2008/diagram" relId="rId5"/></a:ext></dgm:extLst>' // &
+            '</dgm:dataModel>'))
         call zip_add(z, "word/settings.xml", str_to_bytes('<?xml version="1.0"?><w:settings ' // NSW // &
             '><w:autoHyphenation/><w:hyphenationZone w:val="425"/><w:doNotHyphenateCaps/>' // &
             '<w:themeFontLang w:val="en-US" w:eastAsia="zh-CN"/></w:settings>'))
@@ -934,13 +941,23 @@ contains
             'cy="3200400"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' // &
             '<a:graphicData><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" ' // &
             'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId3"/>' // &
-            '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:body></w:document>'))
+            '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>' // &
+            '<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/' // &
+            'wordprocessingDrawing"><wp:extent cx="5760000" cy="2340000"/><a:graphic xmlns:a="http://' // &
+            'schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData><dgm:relIds xmlns:dgm="http://' // &
+            'schemas.openxmlformats.org/drawingml/2006/diagram" xmlns:r="http://schemas.openxmlformats.org/' // &
+            'officeDocument/2006/relationships" r:dm="rId4"/></a:graphicData></a:graphic></wp:inline>' // &
+            '</w:drawing></w:r></w:p></w:body></w:document>'))
         call zip_finish(z, bytes)
         call docx_open(bytes, d, st)
         call check(st%ok(), "a document with VML opens")
-        associate (r => d%runs(d%paras(d%n_paras)%first_run))
+        associate (r => d%runs(d%paras(d%n_paras - 1)%first_run))
             call check(r%kind == RUN_IMAGE .and. r%image == "word/charts/chart1.xml" .and. r%cx == 5486400, &
                 "a chart as a picture of its chart part")
+        end associate
+        associate (r => d%runs(d%paras(d%n_paras)%first_run))
+            call check(r%kind == RUN_IMAGE .and. r%image == "word/diagrams/drawing1.xml", &
+                "SmartArt as a picture of its drawing part")
         end associate
         if (.not. st%ok()) return
         call check(d%paras(1)%mark_change == CHANGE_DELETE .and. d%paras(2)%mark_change == CHANGE_NONE, &

@@ -1662,6 +1662,11 @@ contains
                         blip = k
                         exit
                     end if
+                    ! SmartArt: the drawing Word stores beside its data
+                    if (xml_local(x, k) == "relIds" .and. xml_has_attr(x, k, "dm")) then
+                        blip = k
+                        exit
+                    end if
                 end if
                 if (k > holder .and. .not. inside(x, k, holder)) exit
             end do
@@ -1671,6 +1676,12 @@ contains
             end if
             if (xml_local(x, blip) == "chart") then
                 target = rel_target(d, part, xml_attr(x, blip, "id"))
+            else if (xml_local(x, blip) == "relIds") then
+                target = diagram_drawing(d, part, rel_target(d, part, xml_attr(x, blip, "dm")))
+                if (len(target) == 0) then
+                    call shape_box(d, part, holder, ext, rp, r, link)
+                    return
+                end if
             else
                 target = rel_target(d, part, xml_attr(x, blip, "embed"))
             end if
@@ -1685,6 +1696,29 @@ contains
             call picture_frame(d, x, holder, d%runs(d%n_runs))
         end associate
     end subroutine parse_drawing
+
+    function diagram_drawing(d, part, data_part) result(target)
+        !! The drawing part of a SmartArt diagram: its data part names the
+        !! relationship of `part` to it (dsp:dataModelExt relId), "" when absent.
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: part
+        character(*), intent(in) :: data_part
+        character(len=:), allocatable :: target, text
+        type(status_t) :: st
+        integer :: k, e
+        target = ""
+        if (len(data_part) == 0) return
+        call package_part(d%pkg, data_part, text, st)
+        if (.not. st%ok()) return
+        k = index(text, "dataModelExt")
+        if (k == 0) return
+        e = index(text(k:), 'relId="')
+        if (e == 0) return
+        k = k + e + 6
+        e = index(text(k:), '"')
+        if (e <= 1) return
+        target = rel_target(d, part, text(k:k + e - 2))
+    end function diagram_drawing
 
     subroutine picture_frame(d, x, holder, run)
         !! A picture's crop (a:srcRect) and outline (pic:spPr/a:ln).
