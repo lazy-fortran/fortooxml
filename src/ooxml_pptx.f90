@@ -616,9 +616,12 @@ contains
         sl%background = background(d, s, layout, master)
         sl%hidden = at(d, s, d%parts(s)%xml%root, "show") == "0"
         ! the master's and the layout's own shapes (not placeholders) first
-        if (master > 0 .and. at(d, layout, d%parts(layout)%xml%root, "showMasterSp") /= "0") then
-            tree = path(d, master, d%parts(master)%xml%root, [character(8) :: "cSld", "spTree"])
-            call shapes_of(d, master, tree, sl%shapes, layout, master, defaults, .true., [0.0d0, 0.0d0, 1.0d0, 1.0d0])
+        if (master > 0 .and. layout > 0) then
+            if (at(d, layout, d%parts(layout)%xml%root, "showMasterSp") /= "0") then
+                tree = path(d, master, d%parts(master)%xml%root, [character(8) :: "cSld", "spTree"])
+                call shapes_of(d, master, tree, sl%shapes, layout, master, defaults, .true., &
+                    [0.0d0, 0.0d0, 1.0d0, 1.0d0])
+            end if
         end if
         if (layout > 0) then
             tree = path(d, layout, d%parts(layout)%xml%root, [character(8) :: "cSld", "spTree"])

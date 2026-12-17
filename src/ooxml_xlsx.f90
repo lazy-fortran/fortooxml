@@ -1113,8 +1113,7 @@ contains
                 end if
             case ("m")
                 if (after_h .or. next_is_s(k + n)) then
-                    s = s // merge(pad(mi), itoa(mi) // "  ", n >= 2)
-                    s = trim(s)
+                    s = s // digits(mi, n >= 2)
                     after_h = .false.
                 else if (n == 1) then
                     s = s // itoa(mo)
@@ -1137,16 +1136,13 @@ contains
                 end if
             case ("h")
                 if (ampm) then
-                    s = s // merge(pad(mod(hh + 11, 12) + 1), itoa(mod(hh + 11, 12) + 1) // "  ", n >= 2)
-                    s = trim(s)
+                    s = s // digits(mod(hh + 11, 12) + 1, n >= 2)
                 else
-                    s = s // merge(pad(hh), itoa(hh) // "  ", n >= 2)
-                    s = trim(s)
+                    s = s // digits(hh, n >= 2)
                 end if
                 after_h = .true.
             case ("s")
-                s = s // merge(pad(ss), itoa(ss) // "  ", n >= 2)
-                s = trim(s)
+                s = s // digits(ss, n >= 2)
             case ("a")
                 if (k + 4 <= len(code)) then
                     if (lower(code(k:k + 4)) == "am/pm") then
@@ -1182,6 +1178,18 @@ contains
             end do
         end function next_is_s
     end function date_text
+
+    pure function digits(v, two) result(s)
+        !! v with two digits (leading zero) or as few as it needs.
+        integer, intent(in) :: v
+        logical, intent(in) :: two
+        character(len=:), allocatable :: s
+        if (two) then
+            s = pad(v)
+        else
+            s = itoa(v)
+        end if
+    end function digits
 
     pure function lower(c) result(l)
         character, intent(in) :: c
