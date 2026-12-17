@@ -25,9 +25,12 @@ contains
         type(status_t), intent(out) :: st
         type(xml_doc_t) :: x
         integer :: chart, plot, g, e, ax, n_val, sz
-        logical :: first_group
+        logical :: first_group, titled
+        character(len=:), allocatable :: cat_cache_format, val_cache_format
         call xml_parse(text, x, st)
         if (.not. st%ok()) return
+        cat_cache_format = ""
+        val_cache_format = ""
         allocate (c%series(0), c%categories(0))
         c%palette = theme(5:10)
         c%title = ""
@@ -39,6 +42,8 @@ contains
         chart = find(x, x%root, "chart")
         if (chart == 0) return
         e = find(x, chart, "title")
+        titled = e > 0
+        if (.not. titled .and. val(x, find(x, chart, "autoTitleDeleted")) == "0") c%title = "?"
         if (e > 0) then
             c%title = rich_text(x, find(x, e, "tx"))
             if (len(c%title) == 0) c%title = "?"
@@ -72,6 +77,7 @@ contains
                     call group_series(g)
                 case ("catAx", "dateAx", "serAx")
                     call axis(g, c%cat_axis)
+                    c%cat_axis%date = xml_local(x, g) == "dateAx"
                 case ("valAx")
                     n_val = n_val + 1
                     ! scatter charts: the first value axis is the x axis
@@ -84,6 +90,13 @@ contains
             end if
             g = x%nodes(g)%next
         end do
+        ! source-linked formats: those of the cached categories and values
+        if (.not. allocated(c%cat_axis%num_fmt)) c%cat_axis%num_fmt = ""
+        if (.not. allocated(c%val_axis%num_fmt)) c%val_axis%num_fmt = ""
+        if (len(c%cat_axis%num_fmt) == 0) c%cat_axis%num_fmt = cat_cache_format
+        if (len(c%val_axis%num_fmt) == 0) c%val_axis%num_fmt = val_cache_format
+        ! a date axis runs from the earliest date
+        if (c%cat_axis%date .and. c%numeric_categories) call date_order()
         ! points vary their colours only in pies and charts of one series
         if (c%kind /= CHART_PIE .and. c%kind /= CHART_DOUGHNUT .and. size(c%series) > 1) c%vary_colors = .false.
         ! a title without text names the only series
@@ -93,6 +106,35 @@ contains
         end if
 
     contains
+
+        subroutine date_order()
+            !! Categories and the points of every series in date order.
+            integer :: i, j, n, k
+            integer, allocatable :: order(:)
+            real(dp), allocatable :: key(:)
+            n = size(c%categories)
+            allocate (order(n), key(n))
+            do i = 1, n
+                order(i) = i
+                key(i) = num(c%categories(i)%s)
+            end do
+            do i = 2, n
+                j = i
+                do while (j > 1)
+                    if (key(order(j - 1)) <= key(order(j))) exit
+                    order(j - 1:j) = [order(j), order(j - 1)]
+                    j = j - 1
+                end do
+            end do
+            c%categories = c%categories(order)
+            do k = 1, size(c%series)
+                if (size(c%series(k)%values) /= n) cycle
+                c%series(k)%values = c%series(k)%values(order)
+                if (allocated(c%series(k)%point_fill)) then
+                    if (size(c%series(k)%point_fill) == n) c%series(k)%point_fill = c%series(k)%point_fill(order)
+                end if
+            end do
+        end subroutine date_order
 
         subroutine group_kind(g)
             integer, intent(in) :: g
@@ -145,6 +187,8 @@ contains
                 if (x%nodes(s)%kind == XML_ELEMENT) then
                     if (xml_local(x, s) == "ser") then
                         ser = series_t()
+                        ser%idx = size(c%series)
+                        if (find(x, s, "idx") > 0) ser%idx = int(num(val(x, find(x, s, "idx"))))
                         ser%name = rich_text(x, find(x, s, "tx"))
                         if (len(ser%name) == 0) then
                             write (buf, '(a, i0)') "Series", size(c%series) + 1
@@ -179,7 +223,15 @@ contains
                         if (find(x, s, "cat") > 0 .and. size(c%categories) == 0) then
                             call labels(find(x, s, "cat"), cats)
                             c%categories = cats
+                            e = find(x, s, "cat")
+                            c%numeric_categories = find(x, e, "numRef") > 0 .or. find(x, e, "numLit") > 0
+                            cat_cache_format = xml_content(x, find(x, find(x, find(x, e, "numRef"), "numCache"), &
+                                "formatCode"))
+                            if (len(cat_cache_format) == 0) cat_cache_format = xml_content(x, &
+                                find(x, find(x, e, "numLit"), "formatCode"))
                         end if
+                        if (len(val_cache_format) == 0) val_cache_format = xml_content(x, find(x, find(x, &
+                            find(x, find(x, s, "val"), "numRef"), "numCache"), "formatCode"))
                         allocate (ser%point_fill(size(ser%values)))
                         ser%point_fill = -1
                         p = x%nodes(s)%first
@@ -294,6 +346,7 @@ contains
                 a%major = num(val(x, find(x, node, "majorUnit")))
             end if
             a%num_fmt = attr0(x, find(x, node, "numFmt"), "formatCode")
+            ! a source-linked format is the cached data's, where it has one
             if (attr0(x, find(x, node, "numFmt"), "sourceLinked") == "1") a%num_fmt = ""
             a%title = ""
             if (find(x, node, "title") > 0) a%title = rich_text(x, find(x, find(x, node, "title"), "tx"))
