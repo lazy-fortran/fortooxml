@@ -269,6 +269,8 @@ module ooxml_docx
         ! the theme's East Asian fonts, major (1) and minor (2): a:ea, then
         ! those of the scripts Hans, Hant, Jpan and Hang
         character(len=64) :: theme_ea(2, 5) = ""
+        ! the theme's complex-script fonts (a:cs), major and minor
+        character(len=64) :: theme_cs(2) = ""
         ! the East Asian language of theme fonts (w:themeFontLang w:eastAsia)
         character(len=16) :: lang_ea = ""
         ! theme colours dk1, lt1, dk2, lt2, accent1..6, hlink, folHlink (0xRRGGBB)
@@ -310,7 +312,7 @@ module ooxml_docx
     end type docx_t
 
     public :: docx_open, docx_open_file, docx_load, docx_para_text, docx_body_paras, docx_font, rel_target, &
-        docx_font_alternative, docx_font_ea, docx_font_ea_default
+        docx_font_alternative, docx_font_ea, docx_font_ea_default, docx_font_cs
 
 contains
 
@@ -448,6 +450,14 @@ contains
             end if
             if (x%nodes(k)%parent == 0) cycle
             if (xml_local(x, k) == "ea" .or. xml_local(x, k) == "font") call theme_ea(k)
+            if (xml_local(x, k) == "cs") then
+                select case (xml_local(x, x%nodes(k)%parent))
+                case ("majorFont")
+                    d%theme_cs(1) = xml_attr(x, k, "typeface")
+                case ("minorFont")
+                    d%theme_cs(2) = xml_attr(x, k, "typeface")
+                end select
+            end if
             if (xml_local(x, k) /= "latin") cycle
             select case (xml_local(x, x%nodes(k)%parent))
             case ("majorFont")
@@ -2844,6 +2854,19 @@ contains
         family = trim(rp%font_ea)
         if (len(family) == 0) family = docx_font_ea_default(d, rp)
     end function docx_font_ea
+
+    function docx_font_cs(d, rp) result(family)
+        !! Family of a run's right-to-left text and its Arabic and Hebrew
+        !! characters: its complex-script font, the theme's for a theme slot,
+        !! else Times New Roman, Word's default.
+        type(docx_t), intent(in) :: d
+        type(rprops_t), intent(in) :: rp
+        character(len=:), allocatable :: family
+        family = trim(rp%font_cs)
+        if (len(family) == 0 .and. len_trim(rp%font_cs_theme) > 0) &
+            family = trim(d%theme_cs(merge(1, 2, rp%font_cs_theme(1:5) == "major")))
+        if (len(family) == 0) family = "Times New Roman"
+    end function docx_font_cs
 
     function docx_font_ea_default(d, rp) result(family)
         !! The font Word links for Chinese, Japanese and Korean characters a

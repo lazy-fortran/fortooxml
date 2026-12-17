@@ -45,6 +45,9 @@ module ooxml_props
         integer :: shade = UNSET         ! w:shd fill, 0xRRGGBB, -1 none
         integer :: spacing = UNSET       ! extra space after each character, twips
         integer :: position = UNSET      ! raised (lowered when negative), half points
+        ! right-to-left text (w:rtl) and the complex-script font, size, bold
+        ! and italic that it and Arabic or Hebrew characters take
+        integer :: rtl = UNSET, size_cs = UNSET, bold_cs = UNSET, italic_cs = UNSET
         integer :: valign = UNSET
         ! East Asian language Chinese, Japanese or Korean (w:lang w:eastAsia),
         ! and an East Asian font set (w:rFonts w:eastAsia or w:eastAsiaTheme):
@@ -56,6 +59,8 @@ module ooxml_props
         ! the font of East Asian characters (w:eastAsia, w:eastAsiaTheme)
         character(len=64) :: font_ea = ""
         character(len=16) :: font_ea_theme = ""
+        character(len=64) :: font_cs = ""
+        character(len=16) :: font_cs_theme = ""
         character(len=64) :: style = ""
     end type rprops_t
 
@@ -67,6 +72,7 @@ module ooxml_props
         integer :: keep_next = UNSET, keep_lines = UNSET, page_break_before = UNSET
         integer :: no_hyphens = UNSET    ! w:suppressAutoHyphens
         integer :: snap_to_grid = UNSET  ! w:snapToGrid, 0: off the document grid
+        integer :: bidi = UNSET          ! w:bidi: a right-to-left paragraph
         ! 1: the space before or after is HTML's automatic one (w:beforeAutospacing)
         integer :: auto_before = UNSET, auto_after = UNSET
         integer :: widow_control = UNSET    ! Word keeps two lines together when unset
@@ -107,6 +113,17 @@ contains
         r%shade = pick(base%shade, over%shade)
         r%spacing = pick(base%spacing, over%spacing)
         r%position = pick(base%position, over%position)
+        r%rtl = pick(base%rtl, over%rtl)
+        r%size_cs = pick(base%size_cs, over%size_cs)
+        r%bold_cs = pick(base%bold_cs, over%bold_cs)
+        r%italic_cs = pick(base%italic_cs, over%italic_cs)
+        if (len_trim(over%font_cs) > 0) then
+            r%font_cs = over%font_cs
+            r%font_cs_theme = ""
+        else if (len_trim(over%font_cs_theme) > 0) then
+            r%font_cs = ""
+            r%font_cs_theme = over%font_cs_theme
+        end if
         r%valign = pick(base%valign, over%valign)
         r%cjk_lang = pick(base%cjk_lang, over%cjk_lang)
         r%cjk_font = pick(base%cjk_font, over%cjk_font)
@@ -145,6 +162,7 @@ contains
         p%keep_lines = pick(base%keep_lines, over%keep_lines)
         p%no_hyphens = pick(base%no_hyphens, over%no_hyphens)
         p%snap_to_grid = pick(base%snap_to_grid, over%snap_to_grid)
+        p%bidi = pick(base%bidi, over%bidi)
         p%auto_before = pick(base%auto_before, over%auto_before)
         p%auto_after = pick(base%auto_after, over%auto_after)
         p%widow_control = pick(base%widow_control, over%widow_control)
@@ -385,6 +403,10 @@ contains
         c = xml_child(doc, rpr, w, "u")
         if (c > 0) r%underline = merge(0, 1, xml_attr(doc, c, "val", "single") == "none")
         r%size = twips(doc, xml_child(doc, rpr, w, "sz"), "val")
+        r%size_cs = twips(doc, xml_child(doc, rpr, w, "szCs"), "val")
+        r%bold_cs = on_off(doc, xml_child(doc, rpr, w, "bCs"))
+        r%italic_cs = on_off(doc, xml_child(doc, rpr, w, "iCs"))
+        r%rtl = on_off(doc, xml_child(doc, rpr, w, "rtl"))
         c = xml_child(doc, rpr, w, "color")
         if (c > 0) r%color = hex_color(xml_attr(doc, c, "val"))
         c = xml_child(doc, rpr, w, "highlight")
@@ -410,6 +432,8 @@ contains
                 r%cjk_font = 1
             r%font_ea = xml_attr(doc, c, "eastAsia")
             if (len_trim(r%font_ea) == 0) r%font_ea_theme = xml_attr(doc, c, "eastAsiaTheme")
+            r%font_cs = xml_attr(doc, c, "cs")
+            if (len_trim(r%font_cs) == 0) r%font_cs_theme = xml_attr(doc, c, "cstheme")
         end if
         c = xml_child(doc, rpr, w, "lang")
         if (c > 0) then
@@ -480,6 +504,7 @@ contains
         p%keep_lines = on_off(doc, xml_child(doc, ppr, w, "keepLines"))
         p%no_hyphens = on_off(doc, xml_child(doc, ppr, w, "suppressAutoHyphens"))
         p%snap_to_grid = on_off(doc, xml_child(doc, ppr, w, "snapToGrid"))
+        p%bidi = on_off(doc, xml_child(doc, ppr, w, "bidi"))
         p%widow_control = on_off(doc, xml_child(doc, ppr, w, "widowControl"))
         c = xml_child(doc, ppr, w, "tabs")
         if (c > 0) call read_tabs(doc, c, w, p)
