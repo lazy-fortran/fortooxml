@@ -1081,7 +1081,8 @@ contains
             '</w:r></w:hyperlink>'
         call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // NSW // &
             '><w:body><w:p><w:pPr><w:pStyle w:val="Verzeichnis1"/></w:pPr>' // link // '</w:p>' // &
-            '<w:p>' // link // '</w:p></w:body></w:document>'))
+            '<w:p>' // link // '</w:p><w:p><w:pPr><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr></w:pPr>' // &
+            '</w:p></w:body></w:document>'))
         call zip_finish(z, bytes)
         call docx_open(bytes, d, st)
         call check(st%ok(), "a table of contents opens")
@@ -1089,6 +1090,7 @@ contains
         call check(d%runs(d%paras(1)%first_run)%rp%color == UNSET .and. &
             d%runs(d%paras(2)%first_run)%rp%color == int(z'0563C1'), &
             "contents entries without the Hyperlink style, other links with it")
+        call check(d%paras(3)%mark%color == int(z'0563C1'), "a paragraph mark's character style")
     end subroutine check_toc_links
 
     function item(num, level) result(x)

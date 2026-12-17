@@ -1206,9 +1206,9 @@ contains
         type(rprops_t), intent(in) :: base_rp
         type(pprops_t), intent(in) :: base_pp
         type(para_t), allocatable :: grown(:)
-        type(pprops_t) :: direct, styled
-        type(rprops_t) :: srp
-        integer :: ppr, k, num, abs, sect, field_depth, field_hidden, e
+        type(pprops_t) :: direct, styled, unused
+        type(rprops_t) :: srp, mark_rp, crp
+        integer :: ppr, k, num, abs, sect, field_depth, field_hidden, e, cs
         character(len=:), allocatable :: link
         if (d%n_paras == size(d%paras)) then
             allocate (grown(2 * d%n_paras))
@@ -1230,7 +1230,12 @@ contains
         d%paras(k)%pp%style = direct%style
         ! the paragraph mark's own run properties size an empty paragraph
         associate (x => d%parts(part)%xml)
-            d%paras(k)%mark = merge_r(srp, read_rprops(x, xml_child(x, ppr, d%w, "rPr"), d%w))
+            ! with its character style, as a run's
+            mark_rp = read_rprops(x, xml_child(x, ppr, d%w, "rPr"), d%w)
+            crp = rprops_t()
+            cs = style_of(d, mark_rp%style, "character")
+            if (len_trim(mark_rp%style) > 0 .and. cs > 0) call style_chain(d, cs, crp, unused, 0)
+            d%paras(k)%mark = merge_r(merge_r(srp, crp), mark_rp)
             if (xml_child(x, xml_child(x, ppr, d%w, "rPr"), d%w, "del") > 0) then
                 d%paras(k)%mark_change = CHANGE_DELETE
             else if (xml_child(x, xml_child(x, ppr, d%w, "rPr"), d%w, "ins") > 0) then
