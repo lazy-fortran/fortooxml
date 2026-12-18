@@ -1437,10 +1437,22 @@ contains
         character(*), intent(in) :: link
         logical, intent(in) :: display
         integer :: c, root
+        type(rprops_t) :: rp
         associate (x => d%parts(part)%xml)
+            ! the equation's formatting: its first math run's (Word sizes an
+            ! equation by its runs)
+            rp = base
+            do c = e, x%n
+                if (c > e .and. .not. inside(x, c, e)) exit
+                if (x%nodes(c)%kind /= XML_ELEMENT) cycle
+                if (xml_is(x, c, d%w, "rPr")) then
+                    rp = merge_r(base, read_rprops(x, c, d%w))
+                    exit
+                end if
+            end do
             if (.not. display) then
                 root = math_read(d%omml, x, e)
-                call add_run(d, RUN_MATH, plain(root), base, part, e, link)
+                call add_run(d, RUN_MATH, plain(root), rp, part, e, link)
                 d%runs(d%n_runs)%math = omml_list(d%omml, root, d%math)
                 return
             end if
@@ -1449,7 +1461,7 @@ contains
                 if (x%nodes(c)%kind == XML_ELEMENT) then
                     if (xml_local(x, c) == "oMath") then
                         root = math_read(d%omml, x, c)
-                        call add_run(d, RUN_MATH, plain(root), base, part, c, link)
+                        call add_run(d, RUN_MATH, plain(root), rp, part, c, link)
                         d%runs(d%n_runs)%math = omml_list(d%omml, root, d%math)
                         d%runs(d%n_runs)%display = .true.
                     end if
