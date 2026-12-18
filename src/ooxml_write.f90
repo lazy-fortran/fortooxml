@@ -39,14 +39,25 @@ module ooxml_write
         82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, -60, -119, 0, 0, 0, 13, 73, 68, 65, 84, 120, -100, 99, &
         96, 96, 96, 96, 0, 0, 0, 5, 0, 1, -91, -10, 69, 64, 0, 0, 0, 0, 73, 69, 78, 68, -82, 66, 96, -126], int8)
 
+    type :: abstract_t
+        !! A written abstract list: its levels' patterns (format, text and
+        !! suffix), first numbers and w:lvl elements.
+        character(len=256) :: pattern(0:8) = ""
+        character(len=1024) :: lvl(0:8) = ""
+        integer :: start(0:8) = 1
+    end type abstract_t
+
     type :: writer_t
         type(builder_t) :: rels, types, numbering, nums, notes, endnotes
         type(zip_writer_t) :: zip
         integer :: n_rels = 0, n_pictures = 0, n_shapes = 0, n_headers = 0
         ! numbering: instances made so far, the last labelled paragraph's
         ! list, label pattern and number, and its instance
-        integer :: n_nums = 0, last_list = -999, last_value = 0, last_num = 0
-        character(len=:), allocatable :: last_pattern
+        ! numbering: abstract lists, one per list of the model; the
+        ! instance in use, and the numbers Word has reached at each level
+        type(abstract_t), allocatable :: abstracts(:)
+        integer :: n_abstracts = 0, n_nums = 0, cur_list = -999, cur_num = 0
+        integer :: counters(0:8) = 0
         logical :: any_notes = .false., any_endnotes = .false.
     end type writer_t
 
@@ -61,7 +72,8 @@ contains
         type(builder_t) :: body
         integer(int8), allocatable :: bytes(:)
         character(len=:), allocatable :: sect, id
-        w%last_pattern = ""
+        integer :: k, j
+        allocate (w%abstracts(8))
         call w%types%add('<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.' // &
             'relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>')
         id = rel(w, "styles", "styles.xml")
@@ -79,6 +91,15 @@ contains
             CT_MAIN // "settings+xml")
         if (w%n_nums > 0) then
             id = rel(w, "numbering", "numbering.xml")
+            ! Word wants the abstract definitions before the instances
+            do k = 1, w%n_abstracts
+                call w%numbering%add('<w:abstractNum w:abstractNumId="' // itoa(k) // '"><w:multiLevelType ' // &
+                    'w:val="multilevel"/>')
+                do j = 0, 8
+                    call w%numbering%add(trim(w%abstracts(k)%lvl(j)))
+                end do
+                call w%numbering%add('</w:abstractNum>')
+            end do
             call add_part(w, "word/numbering.xml", '<w:numbering ' // NSW // '>' // w%numbering%str() // &
                 w%nums%str() // '</w:numbering>', CT_MAIN // "numbering+xml")
         end if
@@ -534,43 +555,83 @@ contains
     ! --- numbering -----------------------------------------------------------
 
     function numbering_of(d, w, p) result(s)
-        !! w:numPr of a labelled paragraph: the numbering instance of its
-        !! list while its numbers go on by one, else a new one starting at
-        !! its number.
+        !! w:numPr of a labelled paragraph at its level. Each list of the
+        !! model is one abstract list with a level for each level it uses,
+        !! labelled as its first paragraph there is. Numbers go on as Word
+        !! counts them: a level counts on from its last number and starts
+        !! again after a paragraph above it; where the model's number is
+        !! another, a new instance starts that level at it.
         class(document_t), intent(in) :: d
         type(writer_t), intent(inout) :: w
         integer, intent(in) :: p
         character(len=:), allocatable :: s, label, fmt, text, pattern
-        integer :: lo, hi, v
+        integer :: lo, hi, v, l, expected
+        type(abstract_t), allocatable :: grown(:)
         s = ""
         if (.not. allocated(d%paras(p)%label)) return
         label = d%paras(p)%label
         if (len(label) == 0) return
+        l = 0
+        if (d%paras(p)%pp%ilvl /= UNSET) l = max(0, min(8, d%paras(p)%pp%ilvl))
         call parse_label(label, fmt, lo, hi, v)
         if (len(fmt) == 0) then
             fmt = "bullet"
             text = label
             v = 1
         else
-            text = escape_percent(label(:lo - 1)) // "%1" // escape_percent(label(hi + 1:))
+            text = escape_percent(label(:lo - 1)) // "%" // itoa(l + 1) // escape_percent(label(hi + 1:))
         end if
         pattern = fmt // "|" // text // "|" // trim(d%paras(p)%label_suffix)
-        if (d%paras(p)%list /= w%last_list .or. pattern /= w%last_pattern .or. &
-            (fmt /= "bullet" .and. v /= w%last_value + 1)) then
-            w%n_nums = w%n_nums + 1
-            w%last_num = w%n_nums
-            call w%numbering%add('<w:abstractNum w:abstractNumId="' // itoa(w%n_nums) // '"><w:lvl w:ilvl="0">' // &
-                '<w:start w:val="' // itoa(v) // '"/><w:numFmt w:val="' // word_format(fmt) // '"/><w:suff w:val="' // &
-                suffix(d%paras(p)%label_suffix) // '"/><w:lvlText w:val="' // xml_escape(text, attribute=.true.) // &
-                '"/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum>')
-            ! Word wants the abstract definitions before the instances
-            call w%nums%add('<w:num w:numId="' // itoa(w%n_nums) // '"><w:abstractNumId w:val="' // &
-                itoa(w%n_nums) // '"/></w:num>')
+        ! another list, or a level labelled otherwise: a new abstract list
+        if (d%paras(p)%list /= w%cur_list .or. w%n_abstracts == 0) then
+            call new_abstract()
+        else if (len_trim(w%abstracts(w%n_abstracts)%pattern(l)) > 0 .and. &
+            trim(w%abstracts(w%n_abstracts)%pattern(l)) /= pattern) then
+            call new_abstract()
         end if
-        w%last_list = d%paras(p)%list
-        w%last_pattern = pattern
-        w%last_value = v
-        s = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="' // itoa(w%last_num) // '"/></w:numPr>'
+        associate (a => w%abstracts(w%n_abstracts))
+            if (len_trim(a%pattern(l)) == 0) then
+                a%pattern(l) = pattern
+                a%start(l) = v
+                a%lvl(l) = '<w:lvl w:ilvl="' // itoa(l) // '"><w:start w:val="' // itoa(v) // '"/><w:numFmt w:val="' // &
+                    word_format(fmt) // '"/><w:suff w:val="' // suffix(d%paras(p)%label_suffix) // &
+                    '"/><w:lvlText w:val="' // xml_escape(text, attribute=.true.) // '"/><w:lvlJc w:val="left"/></w:lvl>'
+                w%counters(l) = 0
+            end if
+            if (w%counters(l) > 0) then
+                expected = w%counters(l) + 1
+            else
+                expected = a%start(l)
+            end if
+            if (fmt /= "bullet" .and. v /= expected) then
+                ! a new instance of the list that starts this level here
+                w%n_nums = w%n_nums + 1
+                w%cur_num = w%n_nums
+                call w%nums%add('<w:num w:numId="' // itoa(w%n_nums) // '"><w:abstractNumId w:val="' // &
+                    itoa(w%n_abstracts) // '"/><w:lvlOverride w:ilvl="' // itoa(l) // '"><w:startOverride w:val="' // &
+                    itoa(v) // '"/></w:lvlOverride></w:num>')
+            end if
+        end associate
+        w%counters(l) = v
+        ! a level starts again after a paragraph above it
+        if (l < 8) w%counters(l + 1:) = 0
+        s = '<w:numPr><w:ilvl w:val="' // itoa(l) // '"/><w:numId w:val="' // itoa(w%cur_num) // '"/></w:numPr>'
+    contains
+        subroutine new_abstract()
+            if (w%n_abstracts == size(w%abstracts)) then
+                allocate (grown(2 * w%n_abstracts))
+                grown(1:w%n_abstracts) = w%abstracts(1:w%n_abstracts)
+                call move_alloc(grown, w%abstracts)
+            end if
+            w%n_abstracts = w%n_abstracts + 1
+            w%abstracts(w%n_abstracts) = abstract_t()
+            w%n_nums = w%n_nums + 1
+            w%cur_num = w%n_nums
+            call w%nums%add('<w:num w:numId="' // itoa(w%n_nums) // '"><w:abstractNumId w:val="' // &
+                itoa(w%n_abstracts) // '"/></w:num>')
+            w%cur_list = d%paras(p)%list
+            w%counters = 0
+        end subroutine new_abstract
     end function numbering_of
 
     function word_format(fmt) result(s)
