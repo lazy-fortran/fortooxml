@@ -27,6 +27,7 @@ program test_fortooxml
     call check_lists()
     call check_edit()
     call check_editable()
+    call check_written()
     call check_format()
     call check_track()
     call check_tables_pictures()
@@ -684,6 +685,24 @@ contains
         call check(st%ok() .and. doc_para_text(e, body(2)) == doc_para_text(d, k) .and. &
             doc_diff(d, e) == "", "the saved document reads as edited")
     end subroutine check_editable
+
+    subroutine check_written()
+        !! The sample written as a new Word document reads back as the same
+        !! model, and LibreOffice opens it.
+        type(docx_t) :: d, e
+        type(status_t) :: st
+        character(len=:), allocatable :: diff
+        call docx_open(sample(), d, st)
+        call docx_write(d, dir // "/written.docx", st)
+        call check(st%ok(), "the model is written as a Word document")
+        call docx_open_file(dir // "/written.docx", e, st)
+        diff = "not read"
+        if (st%ok()) diff = doc_diff(d, e)
+        call check(diff == "", "the written Word document reads back as the same model: " // diff)
+        if (run("command -v soffice > /dev/null")) &
+            call check(run("cd " // dir // " && soffice --headless --convert-to txt written.docx > /dev/null 2>&1 " // &
+                "&& grep -q 'Coil design review' written.txt"), "LibreOffice opens the written Word document")
+    end subroutine check_written
 
     subroutine check_format()
         !! Bold on part of a run splits it, italic on a whole run keeps it with

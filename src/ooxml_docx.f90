@@ -1712,6 +1712,8 @@ contains
             end if
             do k = holder, x%n
                 if (x%nodes(k)%kind == XML_ELEMENT) then
+                    ! a text box's own content (and its pictures) is not the drawing
+                    if (xml_local(x, k) == "txbxContent") exit
                     if (xml_local(x, k) == "blip") then
                         blip = k
                         exit

@@ -1,0 +1,744 @@
+module ooxml_write
+    !! A fortdoc document written as a new Word document, for Save as,
+    !! conversion from OpenDocument and new documents. The model holds
+    !! resolved properties, so every paragraph and run states all of its own
+    !! formatting over document defaults and no styles: the file reads back
+    !! as the same model whatever styles the original used. List labels are
+    !! the model's: a numbering instance starts where a list's numbers do not
+    !! go on by one.
+    use iso_fortran_env, only: int8, int64
+    use fortstd, only: status_t, builder_t, write_file, str_to_bytes
+    use fortstd_xml, only: xml_escape
+    use fortzip, only: zip_writer_t, zip_add, zip_finish
+    use fortdoc
+    implicit none
+    private
+    public :: docx_write
+
+    character(*), parameter :: NSW = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' // &
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' // &
+        'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' // &
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+        'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" ' // &
+        'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
+    character(*), parameter :: RELS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships", &
+        PKG_RELS = "http://schemas.openxmlformats.org/package/2006/relationships", &
+        CT_MAIN = "application/vnd.openxmlformats-officedocument.wordprocessingml."
+    ! Word's highlight colours by name and colour
+    character(len=11), parameter :: HL_NAMES(16) = [character(len=11) :: "black", "blue", "cyan", "green", &
+        "magenta", "red", "yellow", "white", "darkBlue", "darkCyan", "darkGreen", "darkMagenta", "darkRed", &
+        "darkYellow", "darkGray", "lightGray"]
+    integer, parameter :: HL_RGB(16) = [int(z'000000'), int(z'0000FF'), int(z'00FFFF'), int(z'00FF00'), &
+        int(z'FF00FF'), int(z'FF0000'), int(z'FFFF00'), int(z'FFFFFF'), int(z'000080'), int(z'008080'), &
+        int(z'008000'), int(z'800080'), int(z'800000'), int(z'808000'), int(z'808080'), int(z'C0C0C0')]
+
+    type :: writer_t
+        type(builder_t) :: rels, types, numbering, nums, notes, endnotes
+        type(zip_writer_t) :: zip
+        integer :: n_rels = 0, n_pictures = 0, n_shapes = 0, n_headers = 0
+        ! numbering: instances made so far, the last labelled paragraph's
+        ! list, label pattern and number, and its instance
+        integer :: n_nums = 0, last_list = -999, last_value = 0, last_num = 0
+        character(len=:), allocatable :: last_pattern
+        logical :: any_notes = .false., any_endnotes = .false.
+    end type writer_t
+
+contains
+
+    subroutine docx_write(d, path, st)
+        !! Document d as the Word document `path`.
+        class(document_t), intent(in) :: d
+        character(*), intent(in) :: path
+        type(status_t), intent(out) :: st
+        type(writer_t) :: w
+        type(builder_t) :: body
+        integer(int8), allocatable :: bytes(:)
+        character(len=:), allocatable :: sect, id
+        w%last_pattern = ""
+        call w%types%add('<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.' // &
+            'relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>')
+        id = rel(w, "styles", "styles.xml")
+        id = rel(w, "settings", "settings.xml")
+        if (allocated(d%body)) call body_blocks(d, w, body)
+        sect = section(d, w, n_sections(d))
+        call add_part(w, "word/document.xml", '<w:document ' // NSW // '><w:body>' // body%str() // sect // &
+            '</w:body></w:document>', CT_MAIN // "document.main+xml")
+        call add_part(w, "word/styles.xml", '<w:styles ' // NSW // '>' // doc_defaults(d) // &
+            '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' // &
+            '</w:styles>', CT_MAIN // "styles+xml")
+        call add_part(w, "word/settings.xml", '<w:settings ' // NSW // '><w:defaultTabStop w:val="' // &
+            itoa(d%default_tab) // '"/><w:compat><w:compatSetting w:name="compatibilityMode" ' // &
+            'w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>', &
+            CT_MAIN // "settings+xml")
+        if (w%n_nums > 0) then
+            id = rel(w, "numbering", "numbering.xml")
+            call add_part(w, "word/numbering.xml", '<w:numbering ' // NSW // '>' // w%numbering%str() // &
+                w%nums%str() // '</w:numbering>', CT_MAIN // "numbering+xml")
+        end if
+        if (w%any_notes) then
+            id = rel(w, "footnotes", "footnotes.xml")
+            call add_part(w, "word/footnotes.xml", '<w:footnotes ' // NSW // '>' // separators("footnote") // &
+                w%notes%str() // '</w:footnotes>', CT_MAIN // "footnotes+xml")
+        end if
+        if (w%any_endnotes) then
+            id = rel(w, "endnotes", "endnotes.xml")
+            call add_part(w, "word/endnotes.xml", '<w:endnotes ' // NSW // '>' // separators("endnote") // &
+                w%endnotes%str() // '</w:endnotes>', CT_MAIN // "endnotes+xml")
+        end if
+        call zip_add(w%zip, "word/_rels/document.xml.rels", str_to_bytes(decl() // '<Relationships xmlns="' // &
+            PKG_RELS // '">' // w%rels%str() // '</Relationships>'))
+        call zip_add(w%zip, "_rels/.rels", str_to_bytes(decl() // '<Relationships xmlns="' // PKG_RELS // &
+            '"><Relationship Id="rId1" Type="' // RELS // '/officeDocument" Target="word/document.xml"/>' // &
+            '</Relationships>'))
+        call zip_add(w%zip, "[Content_Types].xml", str_to_bytes(decl() // '<Types xmlns="http://schemas.' // &
+            'openxmlformats.org/package/2006/content-types">' // w%types%str() // '</Types>'))
+        call zip_finish(w%zip, bytes)
+        call write_file(path, bytes, st)
+    end subroutine docx_write
+
+    ! --- body ----------------------------------------------------------------
+
+    subroutine body_blocks(d, w, b)
+        !! The body; each section but the last ends in the paragraph that
+        !! holds its section properties, as Word keeps them.
+        class(document_t), intent(in) :: d
+        type(writer_t), intent(inout) :: w
+        type(builder_t), intent(inout) :: b
+        integer :: k, s
+        s = 1
+        do k = 1, size(d%body)
+            associate (blk => d%blocks(d%body(k)))
+                if (s < n_sections(d) .and. k == d%sections(s)%last_block) then
+                    if (blk%kind == BLOCK_PARA) then
+                        call paragraph(d, w, blk%index, b, section(d, w, s))
+                    else
+                        call table(d, w, blk%index, b)
+                        call b%add('<w:p><w:pPr>' // section(d, w, s) // '</w:pPr></w:p>')
+                    end if
+                    s = s + 1
+                else if (blk%kind == BLOCK_TABLE) then
+                    call table(d, w, blk%index, b)
+                else
+                    call paragraph(d, w, blk%index, b)
+                end if
+            end associate
+        end do
+    end subroutine body_blocks
+
+    integer function n_sections(d) result(n)
+        class(document_t), intent(in) :: d
+        n = 0
+        if (allocated(d%sections)) n = size(d%sections)
+    end function n_sections
+
+    recursive subroutine blocks(d, w, list, b)
+        class(document_t), intent(in) :: d
+        type(writer_t), intent(inout) :: w
+        integer, intent(in) :: list(:)
+        type(builder_t), intent(inout) :: b
+        integer :: k
+        do k = 1, size(list)
+            if (d%blocks(list(k))%kind == BLOCK_TABLE) then
+                call table(d, w, d%blocks(list(k))%index, b)
+            else
+                call paragraph(d, w, d%blocks(list(k))%index, b)
+            end if
+        end do
+    end subroutine blocks
+
+    recursive subroutine paragraph(d, w, p, b, sect)
+        !! Paragraph p, with the section properties `sect` of the section it ends.
+        class(document_t), intent(in) :: d
+        type(writer_t), intent(inout) :: w
+        integer, intent(in) :: p
+        type(builder_t), intent(inout) :: b
+        character(*), intent(in), optional :: sect
+        integer :: j
+        call b%add('<w:p><w:pPr>' // numbering_of(d, w, p) // para_props(d%paras(p)%pp))
+        if (d%paras(p)%level >= 0 .and. d%paras(p)%level < 9) &
+            call b%add('<w:outlineLvl w:val="' // itoa(d%paras(p)%level) // '"/>')
+        call b%add('<w:rPr>' // run_props(d%paras(p)%mark, d%default_rp) // '</w:rPr>')
+        if (present(sect)) call b%add(sect)
+        call b%add('</w:pPr>')
+        do j = d%paras(p)%first_run, d%paras(p)%first_run + d%paras(p)%n_runs - 1
+            call run(d, w, j, b)
+        end do
+        call b%add('</w:p>')
+    end subroutine paragraph
+
+    recursive subroutine run(d, w, r, b)
+        class(document_t), intent(in) :: d
+        type(writer_t), intent(inout) :: w
+        integer, intent(in) :: r
+        type(builder_t), intent(inout) :: b
+        character(len=:), allocatable :: inner, rpr
+        associate (x => d%runs(r))
+            if (x%change == CHANGE_DELETE) return
+            rpr = '<w:rPr>' // run_props(x%rp, d%default_rp) // '</w:rPr>'
+            select case (x%kind)
+            case (RUN_TEXT)
+                if (x%note > 0 .and. x%note <= d%n_notes) then
+                    call note(d, w, x%note, rpr, b)
+                    return
+                end if
+                inner = ""
+                if (allocated(x%text)) inner = '<w:t xml:space="preserve">' // xml_escape(x%text) // '</w:t>'
+                if (x%field == "page" .or. x%field == "numpages") then
+                    call b%add('<w:fldSimple w:instr=" ' // trim(merge("PAGE    ", "NUMPAGES", x%field == "page")) // &
+                        ' "><w:r>' // rpr // inner // '</w:r></w:fldSimple>')
+                    return
+                end if
+            case (RUN_TAB)
+                inner = '<w:tab/>'
+            case (RUN_BREAK)
+                inner = '<w:br/>'
+            case (RUN_PAGE_BREAK)
+                inner = '<w:br w:type="page"/>'
+            case (RUN_COLUMN_BREAK)
+                inner = '<w:br w:type="column"/>'
+            case (RUN_IMAGE, RUN_BOX)
+                inner = drawing(d, w, r)
+            case default
+                inner = ""
+            end select
+            if (len(inner) == 0) return
+            call b%add('<w:r>' // rpr // inner // '</w:r>')
+        end associate
+    end subroutine run
+
+    recursive subroutine note(d, w, n, rpr, b)
+        !! A footnote or endnote reference, its text in the notes part.
+        class(document_t), intent(in) :: d
+        type(writer_t), intent(inout) :: w
+        integer, intent(in) :: n
+        character(*), intent(in) :: rpr
+        type(builder_t), intent(inout) :: b
+        type(builder_t) :: inner
+        character(len=:), allocatable :: kind
+        kind = trim(merge("endnote ", "footnote", d%notes(n)%endnote))
+        if (allocated(d%notes(n)%blocks)) call blocks(d, w, d%notes(n)%blocks, inner)
+        if (inner%n == 0) call inner%add('<w:p/>')
+        if (d%notes(n)%endnote) then
+            w%any_endnotes = .true.
+            call w%endnotes%add('<w:endnote w:id="' // itoa(n) // '">' // inner%str() // '</w:endnote>')
+        else
+            w%any_notes = .true.
+            call w%notes%add('<w:footnote w:id="' // itoa(n) // '">' // inner%str() // '</w:footnote>')
+        end if
+        call b%add('<w:r>' // rpr // '<w:' // kind // 'Reference w:id="' // itoa(n) // '"/></w:r>')
+    end subroutine note
+
+    recursive function drawing(d, w, r) result(s)
+        !! A picture or a text box: inline, or floating at its offsets with
+        !! its wrapping.
+        class(document_t), intent(in) :: d
+        type(writer_t), intent(inout) :: w
+        integer, intent(in) :: r
+        character(len=:), allocatable :: s, data, ext, id, graphic, src
+        type(builder_t) :: inner
+        type(status_t) :: st
+        integer :: dot
+        s = ""
+        associate (x => d%runs(r))
+            w%n_shapes = w%n_shapes + 1
+            if (x%kind == RUN_IMAGE) then
+                if (.not. allocated(x%image)) return
+                src = x%image
+                if (len(src) > 2) then
+                    if (src(1:2) == "./") src = src(3:)
+                end if
+                call d%image(src, data, st)
+                if (.not. st%ok()) return
+                dot = index(src, ".", back=.true.)
+                ext = "png"
+                if (dot > index(src, "/", back=.true.)) ext = to_ext(src(dot + 1:))
+                w%n_pictures = w%n_pictures + 1
+                call add_part(w, "word/media/image" // itoa(w%n_pictures) // "." // ext, data, "")
+                call default_type(w, ext)
+                id = rel(w, "image", "media/image" // itoa(w%n_pictures) // "." // ext)
+                graphic = '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/' // &
+                    'picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="' // itoa(w%n_shapes) // '" name="Picture ' // &
+                    itoa(w%n_shapes) // '"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="' // id // &
+                    '"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/>' // &
+                    '<a:ext cx="' // i64(x%cx) // '" cy="' // i64(x%cy) // '"/></a:xfrm><a:prstGeom prst="rect">' // &
+                    '<a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>'
+            else
+                if (allocated(x%blocks)) call blocks(d, w, x%blocks, inner)
+                if (inner%n == 0) call inner%add('<w:p/>')
+                graphic = '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/' // &
+                    'wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/>' // &
+                    '<a:ext cx="' // i64(x%cx) // '" cy="' // i64(x%cy) // '"/></a:xfrm><a:prstGeom prst="rect">' // &
+                    '<a:avLst/></a:prstGeom><a:noFill/></wps:spPr><wps:txbx><w:txbxContent>' // inner%str() // &
+                    '</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>'
+            end if
+            if (x%floating) then
+                s = '<w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="' // &
+                    itoa(w%n_shapes) // '" behindDoc="' // trim(merge("1", "0", x%behind)) // '" locked="0" ' // &
+                    'layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="' // &
+                    trim(x%h_rel) // '"><wp:posOffset>' // i64(x%h_off) // '</wp:posOffset></wp:positionH>' // &
+                    '<wp:positionV relativeFrom="' // trim(x%v_rel) // '"><wp:posOffset>' // i64(x%v_off) // &
+                    '</wp:posOffset></wp:positionV><wp:extent cx="' // i64(x%cx) // '" cy="' // i64(x%cy) // '"/>' // &
+                    wrap_xml(x%wrap, x%wrap_side) // '<wp:docPr id="' // itoa(w%n_shapes) // '" name="Shape ' // &
+                    itoa(w%n_shapes) // '"/>' // graphic // '</wp:anchor></w:drawing>'
+            else
+                s = '<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="' // i64(x%cx) // &
+                    '" cy="' // i64(x%cy) // '"/><wp:docPr id="' // itoa(w%n_shapes) // '" name="Shape ' // &
+                    itoa(w%n_shapes) // '"/>' // graphic // '</wp:inline></w:drawing>'
+            end if
+        end associate
+    end function drawing
+
+    function wrap_xml(wrap, side) result(s)
+        character(*), intent(in) :: wrap, side
+        character(len=:), allocatable :: s
+        select case (trim(wrap))
+        case ("none"); s = '<wp:wrapNone/>'
+        case ("topAndBottom"); s = '<wp:wrapTopAndBottom/>'
+        case ("tight"); s = '<wp:wrapTight wrapText="' // trim(side) // '"><wp:wrapPolygon edited="0">' // &
+            '<wp:start x="0" y="0"/><wp:lineTo x="0" y="21600"/><wp:lineTo x="21600" y="21600"/>' // &
+            '<wp:lineTo x="21600" y="0"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon></wp:wrapTight>'
+        case default; s = '<wp:wrapSquare wrapText="' // trim(side) // '"/>'
+        end select
+    end function wrap_xml
+
+    recursive subroutine table(d, w, t, b)
+        class(document_t), intent(in) :: d
+        type(writer_t), intent(inout) :: w
+        integer, intent(in) :: t
+        type(builder_t), intent(inout) :: b
+        integer :: r, c, j
+        type(builder_t) :: inner
+        associate (x => d%tables(t))
+            call b%add('<w:tbl><w:tblPr><w:tblW w:w="' // itoa(x%width) // '" w:type="' // &
+                trim(merge("pct ", "dxa ", x%width_type == WIDTH_PCT)) // '"/>')
+            if (x%indent /= 0) call b%add('<w:tblInd w:w="' // itoa(x%indent) // '" w:type="dxa"/>')
+            call b%add('<w:tblLayout w:type="' // trim(merge("fixed  ", "autofit", x%fixed)) // '"/></w:tblPr>' // &
+                '<w:tblGrid>')
+            if (allocated(x%grid)) then
+                do j = 1, size(x%grid)
+                    call b%add('<w:gridCol w:w="' // itoa(x%grid(j)) // '"/>')
+                end do
+            end if
+            call b%add('</w:tblGrid>')
+            do r = 1, size(x%rows)
+                call b%add('<w:tr>')
+                if (x%rows(r)%height > 0) call b%add('<w:trPr><w:trHeight w:val="' // itoa(x%rows(r)%height) // &
+                    '" w:hRule="' // trim(merge("exact  ", "atLeast", x%rows(r)%exact)) // '"/></w:trPr>')
+                do c = 1, size(x%rows(r)%cells)
+                    associate (cell => x%rows(r)%cells(c))
+                        call b%add('<w:tc><w:tcPr><w:tcW w:w="' // itoa(cell%width) // '" w:type="dxa"/>')
+                        if (cell%span > 1) call b%add('<w:gridSpan w:val="' // itoa(cell%span) // '"/>')
+                        if (cell%vmerge == VMERGE_RESTART) call b%add('<w:vMerge w:val="restart"/>')
+                        if (cell%vmerge == VMERGE_CONTINUE) call b%add('<w:vMerge/>')
+                        call b%add(cell_props(cell%tc) // '</w:tcPr>')
+                        call inner%clear()
+                        if (allocated(cell%blocks)) call blocks(d, w, cell%blocks, inner)
+                        ! a cell ends with a paragraph
+                        if (.not. ends_in_para(d, cell%blocks)) call inner%add('<w:p/>')
+                        call b%add(inner%str() // '</w:tc>')
+                    end associate
+                end do
+                call b%add('</w:tr>')
+            end do
+            call b%add('</w:tbl>')
+        end associate
+    end subroutine table
+
+    logical function ends_in_para(d, list)
+        class(document_t), intent(in) :: d
+        integer, allocatable, intent(in) :: list(:)
+        ends_in_para = .false.
+        if (.not. allocated(list)) return
+        if (size(list) == 0) return
+        ends_in_para = d%blocks(list(size(list)))%kind == BLOCK_PARA
+    end function ends_in_para
+
+    ! --- properties ----------------------------------------------------------
+
+    function run_props(r, base) result(s)
+        !! A run's formatting in schema order; on/off properties also where
+        !! they switch off what the document's defaults switch on.
+        type(rprops_t), intent(in) :: r, base
+        character(len=:), allocatable :: s
+        s = ""
+        if (len_trim(r%font) > 0) s = s // '<w:rFonts w:ascii="' // xml_escape(trim(r%font), attribute=.true.) // &
+            '" w:hAnsi="' // xml_escape(trim(r%font), attribute=.true.) // '" w:cs="' // &
+            xml_escape(trim(r%font), attribute=.true.) // '"/>'
+        s = s // onoff("b", r%bold, base%bold) // onoff("i", r%italic, base%italic) // &
+            onoff("caps", r%caps, base%caps) // onoff("smallCaps", r%small_caps, base%small_caps) // &
+            onoff("strike", r%strike, base%strike) // onoff("vanish", r%vanish, base%vanish)
+        if (r%color /= UNSET .and. r%color >= 0) s = s // '<w:color w:val="' // hex(r%color) // '"/>'
+        if (r%size /= UNSET .and. r%size > 0) s = s // '<w:sz w:val="' // itoa(r%size) // '"/><w:szCs w:val="' // &
+            itoa(r%size) // '"/>'
+        if (r%highlight /= UNSET .and. r%highlight >= 0) then
+            if (any(HL_RGB == r%highlight)) then
+                s = s // '<w:highlight w:val="' // trim(HL_NAMES(findloc(HL_RGB, r%highlight, 1))) // '"/>'
+            else
+                s = s // '<w:shd w:val="clear" w:color="auto" w:fill="' // hex(r%highlight) // '"/>'
+            end if
+        end if
+        if (r%underline /= UNSET .and. r%underline > 0) s = s // '<w:u w:val="single"/>'
+        if (r%shade /= UNSET .and. r%shade >= 0 .and. (r%highlight == UNSET .or. r%highlight < 0)) &
+            s = s // '<w:shd w:val="clear" w:color="auto" w:fill="' // hex(r%shade) // '"/>'
+        select case (r%valign)
+        case (VALIGN_SUPER); s = s // '<w:vertAlign w:val="superscript"/>'
+        case (VALIGN_SUB); s = s // '<w:vertAlign w:val="subscript"/>'
+        end select
+    end function run_props
+
+    function onoff(name, v, base) result(s)
+        character(*), intent(in) :: name
+        integer, intent(in) :: v, base
+        character(len=:), allocatable :: s
+        s = ""
+        if (v /= UNSET .and. v > 0) then
+            s = '<w:' // name // '/>'
+        else if (base /= UNSET .and. base > 0) then
+            s = '<w:' // name // ' w:val="0"/>'
+        end if
+    end function onoff
+
+    function para_props(p) result(s)
+        !! Paragraph properties in schema order after w:numPr.
+        type(pprops_t), intent(in) :: p
+        character(len=:), allocatable :: s
+        s = ""
+        if (on(p%keep_next)) s = s // '<w:keepNext/>'
+        if (on(p%keep_lines)) s = s // '<w:keepLines/>'
+        if (on(p%page_break_before)) s = s // '<w:pageBreakBefore/>'
+        s = s // '<w:spacing w:before="' // itoa(set(p%space_before)) // '" w:after="' // itoa(set(p%space_after)) // '"'
+        if (p%line /= UNSET) then
+            select case (p%line_rule)
+            case (LINE_EXACT); s = s // ' w:line="' // itoa(p%line) // '" w:lineRule="exact"'
+            case (LINE_AT_LEAST); s = s // ' w:line="' // itoa(p%line) // '" w:lineRule="atLeast"'
+            case default; s = s // ' w:line="' // itoa(p%line) // '" w:lineRule="auto"'
+            end select
+        end if
+        s = s // '/><w:ind w:left="' // itoa(set(p%ind_left)) // '" w:right="' // itoa(set(p%ind_right)) // '"'
+        if (set(p%ind_first) < 0) then
+            s = s // ' w:hanging="' // itoa(-p%ind_first) // '"/>'
+        else
+            s = s // ' w:firstLine="' // itoa(set(p%ind_first)) // '"/>'
+        end if
+        select case (p%align)
+        case (ALIGN_CENTER); s = s // '<w:jc w:val="center"/>'
+        case (ALIGN_RIGHT); s = s // '<w:jc w:val="right"/>'
+        case (ALIGN_BOTH); s = s // '<w:jc w:val="both"/>'
+        case default; s = s // '<w:jc w:val="left"/>'
+        end select
+    end function para_props
+
+    function cell_props(tc) result(s)
+        type(tcprops_t), intent(in) :: tc
+        character(len=:), allocatable :: s
+        character(len=6), parameter :: SIDE(4) = [character(len=6) :: "top", "left", "bottom", "right"]
+        integer :: e
+        s = '<w:tcBorders>'
+        do e = 1, 4
+            if (tc%edge(e)%style == UNSET .or. tc%edge(e)%style == BORDER_NONE) then
+                s = s // '<w:' // trim(SIDE(e)) // ' w:val="nil"/>'
+            else
+                s = s // '<w:' // trim(SIDE(e)) // ' w:val="' // trim(merge("double", "single", &
+                    tc%edge(e)%style == BORDER_DOUBLE)) // '" w:sz="' // itoa(tc%edge(e)%size) // '" w:space="0" w:color="' // &
+                    trim(merge("auto  ", hex(max(0, tc%edge(e)%color)), tc%edge(e)%color < 0)) // '"/>'
+            end if
+        end do
+        s = s // '</w:tcBorders>'
+        if (tc%fill /= UNSET .and. tc%fill >= 0) s = s // '<w:shd w:val="clear" w:color="auto" w:fill="' // &
+            hex(tc%fill) // '"/>'
+    end function cell_props
+
+    ! --- numbering -----------------------------------------------------------
+
+    function numbering_of(d, w, p) result(s)
+        !! w:numPr of a labelled paragraph: the numbering instance of its
+        !! list while its numbers go on by one, else a new one starting at
+        !! its number.
+        class(document_t), intent(in) :: d
+        type(writer_t), intent(inout) :: w
+        integer, intent(in) :: p
+        character(len=:), allocatable :: s, label, fmt, text, pattern
+        integer :: lo, hi, v
+        s = ""
+        if (.not. allocated(d%paras(p)%label)) return
+        label = d%paras(p)%label
+        if (len(label) == 0) return
+        call parse_label(label, fmt, lo, hi, v)
+        if (len(fmt) == 0) then
+            fmt = "bullet"
+            text = label
+            v = 1
+        else
+            text = escape_percent(label(:lo - 1)) // "%1" // escape_percent(label(hi + 1:))
+        end if
+        pattern = fmt // "|" // text // "|" // trim(d%paras(p)%label_suffix)
+        if (d%paras(p)%list /= w%last_list .or. pattern /= w%last_pattern .or. &
+            (fmt /= "bullet" .and. v /= w%last_value + 1)) then
+            w%n_nums = w%n_nums + 1
+            w%last_num = w%n_nums
+            call w%numbering%add('<w:abstractNum w:abstractNumId="' // itoa(w%n_nums) // '"><w:lvl w:ilvl="0">' // &
+                '<w:start w:val="' // itoa(v) // '"/><w:numFmt w:val="' // word_format(fmt) // '"/><w:suff w:val="' // &
+                suffix(d%paras(p)%label_suffix) // '"/><w:lvlText w:val="' // xml_escape(text, attribute=.true.) // &
+                '"/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum>')
+            ! Word wants the abstract definitions before the instances
+            call w%nums%add('<w:num w:numId="' // itoa(w%n_nums) // '"><w:abstractNumId w:val="' // &
+                itoa(w%n_nums) // '"/></w:num>')
+        end if
+        w%last_list = d%paras(p)%list
+        w%last_pattern = pattern
+        w%last_value = v
+        s = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="' // itoa(w%last_num) // '"/></w:numPr>'
+    end function numbering_of
+
+    function word_format(fmt) result(s)
+        character(*), intent(in) :: fmt
+        character(len=:), allocatable :: s
+        select case (fmt)
+        case ("1"); s = "decimal"
+        case ("a"); s = "lowerLetter"
+        case ("A"); s = "upperLetter"
+        case ("i"); s = "lowerRoman"
+        case ("I"); s = "upperRoman"
+        case default; s = "bullet"
+        end select
+    end function word_format
+
+    function suffix(s) result(t)
+        character(*), intent(in) :: s
+        character(len=:), allocatable :: t
+        select case (trim(s))
+        case ("space"); t = "space"
+        case ("nothing"); t = "nothing"
+        case default; t = "tab"
+        end select
+    end function suffix
+
+    function escape_percent(s) result(t)
+        !! Literal text of w:lvlText, where % starts a level's number.
+        character(*), intent(in) :: s
+        character(len=:), allocatable :: t
+        integer :: k
+        t = ""
+        do k = 1, len(s)
+            if (s(k:k) == "%") then
+                t = t // "%%"
+            else
+                t = t // s(k:k)
+            end if
+        end do
+    end function escape_percent
+
+    subroutine parse_label(label, fmt, lo, hi, v)
+        !! A numbered label's number: its format ("1", "a", "A", "i", "I",
+        !! "" for a bullet), its bytes lo..hi and its value: the last run of
+        !! digits, else one letter or a Roman numeral between marks.
+        character(*), intent(in) :: label
+        character(len=:), allocatable, intent(out) :: fmt
+        integer, intent(out) :: lo, hi, v
+        character(*), parameter :: LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        integer :: ios
+        fmt = ""
+        lo = 0
+        v = 0
+        hi = scan(label, "0123456789", back=.true.)
+        if (hi > 0) then
+            lo = hi
+            do while (lo > 1)
+                if (scan(label(lo - 1:lo - 1), "0123456789") == 0) exit
+                lo = lo - 1
+            end do
+            read (label(lo:hi), *, iostat=ios) v
+            if (ios == 0) fmt = "1"
+            return
+        end if
+        lo = scan(label, LETTERS)
+        if (lo == 0 .or. len(label) < 2) return
+        hi = lo + verify(label(lo:), LETTERS) - 2
+        if (hi < lo) hi = len(label)
+        if (scan(label(hi + 1:), LETTERS // "0123456789") > 0) return
+        if (verify(label(lo:hi), "ivxlcdm") == 0 .and. (hi > lo .or. scan(label(lo:lo), "ivx") > 0)) then
+            fmt = "i"
+            v = roman_value(label(lo:hi))
+        else if (verify(label(lo:hi), "IVXLCDM") == 0 .and. (hi > lo .or. scan(label(lo:lo), "IVX") > 0)) then
+            fmt = "I"
+            v = roman_value(label(lo:hi))
+        else if (hi == lo .and. scan(label(lo:lo), LETTERS(1:26)) > 0) then
+            fmt = "a"
+            v = iachar(label(lo:lo)) - iachar("a") + 1
+        else if (hi == lo) then
+            fmt = "A"
+            v = iachar(label(lo:lo)) - iachar("A") + 1
+        end if
+    end subroutine parse_label
+
+    integer function roman_value(s) result(v)
+        character(*), intent(in) :: s
+        integer :: k, a, b
+        v = 0
+        do k = 1, len(s)
+            a = digit(s(k:k))
+            b = 0
+            if (k < len(s)) b = digit(s(k + 1:k + 1))
+            v = v + merge(-a, a, a < b)
+        end do
+    contains
+        integer function digit(c)
+            character, intent(in) :: c
+            select case (c)
+            case ("i", "I"); digit = 1
+            case ("v", "V"); digit = 5
+            case ("x", "X"); digit = 10
+            case ("l", "L"); digit = 50
+            case ("c", "C"); digit = 100
+            case ("d", "D"); digit = 500
+            case ("m", "M"); digit = 1000
+            case default; digit = 0
+            end select
+        end function digit
+    end function roman_value
+
+    ! --- document parts ------------------------------------------------------
+
+    function doc_defaults(d) result(s)
+        class(document_t), intent(in) :: d
+        character(len=:), allocatable :: s
+        type(rprops_t) :: none
+        s = '<w:docDefaults><w:rPrDefault><w:rPr>' // run_props(d%default_rp, none) // &
+            '</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>' // para_props(d%default_pp) // &
+            '</w:pPr></w:pPrDefault></w:docDefaults>'
+    end function doc_defaults
+
+    function section(d, w, k) result(s)
+        !! Section k's start, page, margins, columns, header and footer (a
+        !! default section where the model has none).
+        class(document_t), intent(in) :: d
+        type(writer_t), intent(inout) :: w
+        integer, intent(in) :: k
+        character(len=:), allocatable :: s, refs
+        type(section_t) :: sec
+        if (k >= 1 .and. k <= n_sections(d)) sec = d%sections(k)
+        refs = header_footer(d, w, sec%header_blocks, "header") // header_footer(d, w, sec%footer_blocks, "footer")
+        s = '<w:sectPr>' // refs // '<w:type w:val="' // trim(sec%start) // '"/><w:pgSz w:w="' // itoa(sec%page_w) // '" w:h="' // itoa(sec%page_h) // '"/>' // &
+            '<w:pgMar w:top="' // itoa(sec%top) // '" w:right="' // itoa(sec%right) // '" w:bottom="' // &
+            itoa(sec%bottom) // '" w:left="' // itoa(sec%left) // '" w:header="' // itoa(sec%header) // &
+            '" w:footer="' // itoa(sec%footer) // '" w:gutter="0"/>'
+        if (sec%columns > 1) s = s // '<w:cols w:num="' // itoa(sec%columns) // '" w:space="' // &
+            itoa(sec%column_space) // '"/>'
+        s = s // '</w:sectPr>'
+    end function section
+
+    function header_footer(d, w, list, kind) result(s)
+        class(document_t), intent(in) :: d
+        type(writer_t), intent(inout) :: w
+        integer, allocatable, intent(in) :: list(:)
+        character(*), intent(in) :: kind
+        character(len=:), allocatable :: s, id
+        type(builder_t) :: b
+        s = ""
+        if (.not. allocated(list)) return
+        if (size(list) == 0) return
+        call blocks(d, w, list, b)
+        w%n_headers = w%n_headers + 1
+        call add_part(w, "word/" // kind // itoa(w%n_headers) // ".xml", '<w:' // &
+            trim(merge("hdr", "ftr", kind == "header")) // ' ' // NSW // '>' // b%str() // '</w:' // &
+            trim(merge("hdr", "ftr", kind == "header")) // '>', CT_MAIN // kind // "+xml")
+        id = rel(w, kind, kind // itoa(w%n_headers) // ".xml")
+        s = '<w:' // kind // 'Reference w:type="default" r:id="' // id // '"/>'
+    end function header_footer
+
+    function separators(kind) result(s)
+        character(*), intent(in) :: kind
+        character(len=:), allocatable :: s
+        s = '<w:' // kind // ' w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:' // kind // &
+            '><w:' // kind // ' w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/>' // &
+            '</w:r></w:p></w:' // kind // '>'
+    end function separators
+
+    subroutine add_part(w, name, text, content_type)
+        !! A part of the package; an XML part with its declaration and its
+        !! content type.
+        type(writer_t), intent(inout) :: w
+        character(*), intent(in) :: name, text, content_type
+        if (len(content_type) == 0) then
+            call zip_add(w%zip, name, str_to_bytes(text))
+            return
+        end if
+        call zip_add(w%zip, name, str_to_bytes(decl() // text))
+        call w%types%add('<Override PartName="/' // name // '" ContentType="' // content_type // '"/>')
+    end subroutine add_part
+
+    subroutine default_type(w, ext)
+        !! The content type of a picture extension, once.
+        type(writer_t), intent(inout) :: w
+        character(*), intent(in) :: ext
+        character(len=:), allocatable :: s
+        s = '<Default Extension="' // ext // '"'
+        if (index(w%types%str(), s) > 0) return
+        if (ext == "jpg") then
+            call w%types%add(s // ' ContentType="image/jpeg"/>')
+        else
+            call w%types%add(s // ' ContentType="image/' // ext // '"/>')
+        end if
+    end subroutine default_type
+
+    function rel(w, kind, target) result(id)
+        type(writer_t), intent(inout) :: w
+        character(*), intent(in) :: kind, target
+        character(len=:), allocatable :: id
+        w%n_rels = w%n_rels + 1
+        id = "rId" // itoa(w%n_rels)
+        call w%rels%add('<Relationship Id="' // id // '" Type="' // RELS // '/' // kind // '" Target="' // &
+            xml_escape(target, attribute=.true.) // '"/>')
+    end function rel
+
+    function to_ext(e) result(s)
+        character(*), intent(in) :: e
+        character(len=:), allocatable :: s
+        integer :: k
+        s = e
+        do k = 1, len(s)
+            if (s(k:k) >= "A" .and. s(k:k) <= "Z") s(k:k) = achar(iachar(s(k:k)) + 32)
+        end do
+    end function to_ext
+
+    ! --- helpers -------------------------------------------------------------
+
+    function decl() result(s)
+        character(len=:), allocatable :: s
+        s = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' // achar(13) // achar(10)
+    end function decl
+
+    logical function on(v)
+        integer, intent(in) :: v
+        on = v /= UNSET .and. v > 0
+    end function on
+
+    integer function set(v)
+        integer, intent(in) :: v
+        set = v
+        if (v == UNSET) set = 0
+    end function set
+
+    function hex(c) result(s)
+        integer, intent(in) :: c
+        character(len=6) :: s
+        write (s, '(z6.6)') c
+    end function hex
+
+    function itoa(i) result(s)
+        integer, intent(in) :: i
+        character(len=:), allocatable :: s
+        character(len=16) :: buf
+        write (buf, '(i0)') i
+        s = trim(buf)
+    end function itoa
+
+    function i64(i) result(s)
+        integer(int64), intent(in) :: i
+        character(len=:), allocatable :: s
+        character(len=24) :: buf
+        write (buf, '(i0)') i
+        s = trim(buf)
+    end function i64
+
+end module ooxml_write
