@@ -710,7 +710,53 @@ contains
                 "&& grep -q 'Coil design review' written.txt"), "LibreOffice opens the written Word document")
         call check_column_before()
         call check_notes_written()
+        call check_levels_written()
     end subroutine check_written
+
+    subroutine check_levels_written()
+        !! A two-level list written with Word's counting: one instance where
+        !! the numbers go on as Word counts, labels and levels as they were.
+        character(len=4), parameter :: LABELS(6) = [character(len=4) :: "1.", "a)", "b)", "2.", "a)", "c)"]
+        integer, parameter :: LEVELS(6) = [0, 1, 1, 0, 1, 1]
+        type(document_t) :: m
+        type(docx_t) :: e
+        type(status_t) :: st
+        integer :: p, r, k
+        character(len=:), allocatable :: text
+        allocate (m%body(0), m%sections(1))
+        m%default_rp%size = 24
+        m%default_rp%font = "Calibri"
+        do k = 1, size(LABELS)
+            p = doc_add_para(m, pprops_t(ind_left=720 * (LEVELS(k) + 1), ind_first=-360, ilvl=LEVELS(k)), rprops_t())
+            m%paras(p)%label = trim(LABELS(k))
+            m%paras(p)%list = 1
+            r = doc_add_run(m, RUN_TEXT, "item", rprops_t())
+            m%paras(p)%n_runs = 1
+            call doc_add_block(m, BLOCK_PARA, p, m%body)
+        end do
+        ! the last label skips b): its level starts anew there
+        m%paras(6)%label = "c)"
+        call docx_write(m, dir // "/levels.docx", st)
+        call docx_open_file(dir // "/levels.docx", e, st)
+        call check(st%ok() .and. doc_diff(m, e) == "" .and. all(e%paras(1:6)%pp%ilvl == LEVELS), &
+            "a two-level list written with its labels and levels: " // doc_diff(m, e))
+        call package_part(e%pkg, "word/numbering.xml", text, st)
+        call check(count_text(text, "<w:abstractNum ") == 1 .and. count_text(text, "<w:num ") == 2, &
+            "one list, a second instance only where Word would count otherwise")
+    end subroutine check_levels_written
+
+    integer function count_text(s, what) result(n)
+        character(*), intent(in) :: s, what
+        integer :: k, j
+        n = 0
+        k = 1
+        do
+            j = index(s(k:), what)
+            if (j == 0) return
+            n = n + 1
+            k = k + j + len(what) - 1
+        end do
+    end function count_text
 
     subroutine check_notes_written()
         !! Roman footnote numbers and a note with its own mark come back.
