@@ -823,6 +823,7 @@ contains
         call check_levels_written()
         call check_formatting_written()
         call check_changes_written()
+        call check_drawing_ids()
     end subroutine check_written
 
     subroutine check_formatting_written()
@@ -975,6 +976,51 @@ contains
         call check(st%ok() .and. doc_diff(m, e) == "", "tracked changes, an equation's link and a section " // &
             "ending with a table written and read back: " // doc_diff(m, e))
     end subroutine check_changes_written
+
+    subroutine check_drawing_ids()
+        !! A text box that holds a picture: each drawing has its own number,
+        !! which Word needs to open the file.
+        use fortdoc, only: RUN_BOX, RUN_IMAGE
+        type(document_t) :: m
+        type(docx_t) :: e
+        type(status_t) :: st
+        integer :: p, r, q, k, at, n
+        integer, allocatable :: blocks(:), ids(:)
+        character(len=:), allocatable :: name, xml
+        allocate (m%body(0), m%sections(1))
+        p = doc_add_para(m, pprops_t(), rprops_t())
+        r = doc_add_run(m, RUN_BOX, "", rprops_t())
+        m%runs(r)%cx = 914400
+        m%runs(r)%cy = 914400
+        m%paras(p)%n_runs = 1
+        call doc_add_block(m, BLOCK_PARA, p, m%body)
+        q = doc_add_para(m, pprops_t(), rprops_t())
+        k = doc_add_run(m, RUN_IMAGE, "", rprops_t())
+        m%runs(k)%image = "media/none.png"
+        m%runs(k)%cx = 12700
+        m%runs(k)%cy = 12700
+        m%paras(q)%n_runs = 1
+        allocate (blocks(0))
+        call doc_add_block(m, BLOCK_PARA, q, blocks)
+        m%runs(r)%blocks = blocks
+        call docx_write(m, dir // "/box.docx", st)
+        call docx_open_file(dir // "/box.docx", e, st)
+        xml = ""
+        do k = 1, e%n_parts
+            call e%part_text(k, name, xml)
+            if (name == "word/document.xml") exit
+        end do
+        allocate (ids(0))
+        at = index(xml, '<wp:docPr id="')
+        do while (at > 0)
+            xml = xml(at + 14:)
+            read (xml(:index(xml, '"') - 1), *) n
+            ids = [ids, n]
+            at = index(xml, '<wp:docPr id="')
+        end do
+        call check(size(ids) == 2, "two drawings")
+        if (size(ids) == 2) call check(ids(1) /= ids(2), "a text box and its picture with numbers of their own")
+    end subroutine check_drawing_ids
 
     subroutine check_levels_written()
         !! A two-level list written with Word's counting: one instance where
