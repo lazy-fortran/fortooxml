@@ -93,6 +93,10 @@ contains
         else if (.not. editable(d, p%run)) then
             st = status_fail(STD_ERR_ARGUMENT, "generated text cannot be edited")
             return
+        else if (d%runs(p%run)%change == CHANGE_DELETE) then
+            ! text typed into a tracked deletion would be deleted with it
+            st = status_fail(STD_ERR_ARGUMENT, "deleted text cannot be edited")
+            return
         else
             r = d%runs(p%run)
             if (present(author) .and. r%change /= CHANGE_INSERT) then

@@ -730,6 +730,8 @@ contains
         call check(st%ok() .and. d%runs(first)%text == "The " .and. d%runs(first + 1)%text == "field " .and. &
             d%runs(first + 1)%change == CHANGE_DELETE .and. d%runs(first + 2)%text == "is ", &
             "deleting as a tracked deletion")
+        call docx_insert(d, edit_place_t(k, first + 1, 2), "x", st)
+        call check(.not. st%ok() .and. d%runs(first + 1)%text == "field ", "no typing into a tracked deletion")
         call docx_review(d, .false., 0, 0, st)
         call check(st%ok() .and. docx_para_text(d, k) == ORIGINAL .and. all(d%runs(1:d%n_runs)%change == &
             CHANGE_NONE), "a rejected deletion is text again")
