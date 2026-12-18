@@ -37,7 +37,7 @@ module ooxml_xlsx
         character(len=:), allocatable :: s
     end type str_t
 
-    type, public, extends(document_t) :: xlsx_t
+    type, extends(document_t) :: xlsx_t
         !! An Excel workbook: the common model with its package.
         type(package_t) :: pkg
         type(str_t), allocatable :: strings(:)
