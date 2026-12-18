@@ -11,6 +11,7 @@ module ooxml_write
     use fortstd_xml, only: xml_escape
     use fortzip, only: zip_writer_t, zip_add, zip_finish
     use fortdoc
+    use fortmath_markup, only: noad_to_omml
     implicit none
     private
     public :: docx_write
@@ -20,7 +21,8 @@ module ooxml_write
         'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' // &
         'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
         'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" ' // &
-        'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
+        'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" ' // &
+        'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
     character(*), parameter :: RELS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships", &
         PKG_RELS = "http://schemas.openxmlformats.org/package/2006/relationships", &
         CT_MAIN = "application/vnd.openxmlformats-officedocument.wordprocessingml."
@@ -198,6 +200,12 @@ contains
                 inner = '<w:br w:type="column"/>'
             case (RUN_IMAGE, RUN_BOX)
                 inner = drawing(d, w, r)
+            case (RUN_MATH)
+                ! Office Math stands in the paragraph, not in a run
+                inner = '<m:oMath>' // noad_to_omml(d%math, x%math) // '</m:oMath>'
+                if (x%display) inner = '<m:oMathPara>' // inner // '</m:oMathPara>'
+                call b%add(inner)
+                return
             case default
                 inner = ""
             end select

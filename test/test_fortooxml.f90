@@ -459,7 +459,7 @@ contains
             'relationships/'
         type(zip_writer_t) :: z
         integer(int8), allocatable :: bytes(:)
-        type(docx_t) :: d
+        type(docx_t) :: d, e
         type(status_t) :: st
         integer, allocatable :: body(:)
         call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?>' // &
@@ -521,6 +521,11 @@ contains
         call docx_open(bytes, d, st)
         call check(st%ok(), "list document opens")
         if (.not. st%ok()) return
+        ! equations written as Office Math read back as the same
+        call docx_write(d, dir // "/lists.docx", st)
+        call docx_open_file(dir // "/lists.docx", e, st)
+        call check(st%ok() .and. doc_diff(d, e) == "", "equations written as Office Math read back the same: " // &
+            doc_diff(d, e))
         body = docx_body_paras(d)
         call check(d%paras(body(1))%label == "1." .and. d%paras(body(2))%label == "2." .and. &
             d%paras(body(3))%label == "3.", "list instances of one abstract list count on")
