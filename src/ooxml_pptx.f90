@@ -51,7 +51,7 @@ module ooxml_pptx
         type(level_t) :: lvl(9)
     end type style9_t
 
-    type, public, extends(document_t) :: pptx_t
+    type, extends(document_t) :: pptx_t
         !! A PowerPoint presentation: the common model with its package.
         type(package_t) :: pkg
         type(xpart_t), allocatable :: parts(:)
