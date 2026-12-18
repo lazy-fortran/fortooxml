@@ -327,6 +327,7 @@ contains
         call zip_finish(z, bytes)
         call docx_open(bytes, d, st)
         call check(st%ok(), "pandoc table opens")
+        call check(d%default_rp%size == 20, "document defaults without a size: Word's 10 pt")
         if (.not. st%ok()) return
         tb = 0
         do k = 1, size(d%body)
