@@ -612,6 +612,9 @@ contains
                 d%default_pp = read_pprops(x, e, w)
             end if
         end if
+        ! document defaults without a size: Word's 10 pt, which layout
+        ! draws such text in
+        if (dd > 0 .and. d%default_rp%size == UNSET) d%default_rp%size = 20
         allocate (all(x%n))
         n = 0
         c = x%nodes(x%root)%first
