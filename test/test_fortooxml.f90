@@ -11,7 +11,7 @@ program test_fortooxml
     use fortmath_list, only: NOAD_FRAC, NOAD_OP, FIELD_LIST
     use ooxml_sample, only: docx_sample
     use fortdoc_chart
-    use fortdoc, only: SHAPE_CHART
+    use fortdoc, only: SHAPE_CHART, document_t, doc_add_para, doc_add_run, doc_add_block, BLOCK_PARA
     use fortdoc_edit
     use fortdoc_compare, only: doc_diff
     implicit none
@@ -708,7 +708,29 @@ contains
         if (run("command -v soffice > /dev/null")) &
             call check(run("cd " // dir // " && soffice --headless --convert-to txt written.docx > /dev/null 2>&1 " // &
                 "&& grep -q 'Coil design review' written.txt"), "LibreOffice opens the written Word document")
+        call check_column_before()
     end subroutine check_written
+
+    subroutine check_column_before()
+        !! A column break before a paragraph (OpenDocument's) is written as
+        !! one at its start, which compares equal.
+        type(document_t) :: m
+        type(docx_t) :: e
+        type(status_t) :: st
+        integer :: p, r, k
+        allocate (m%body(0), m%sections(1))
+        m%default_rp%size = 24
+        do k = 1, 2
+            p = doc_add_para(m, pprops_t(), rprops_t())
+            r = doc_add_run(m, RUN_TEXT, "part", rprops_t())
+            m%paras(p)%n_runs = 1
+            call doc_add_block(m, BLOCK_PARA, p, m%body)
+        end do
+        m%paras(2)%pp%column_break_before = 1
+        call docx_write(m, dir // "/column.docx", st)
+        call docx_open_file(dir // "/column.docx", e, st)
+        call check(st%ok() .and. doc_diff(m, e) == "", "a column break before a paragraph written: " // doc_diff(m, e))
+    end subroutine check_column_before
 
     subroutine check_format()
         !! Bold on part of a run splits it, italic on a whole run keeps it with
