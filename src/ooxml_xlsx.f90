@@ -313,6 +313,7 @@ contains
         character(len=:), allocatable :: s
         integer :: c
         s = ""
+        if (si <= 0) return
         c = x%nodes(si)%first
         do while (c > 0)
             if (x%nodes(c)%kind == XML_ELEMENT) then

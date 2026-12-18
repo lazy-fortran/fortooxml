@@ -1171,7 +1171,7 @@ contains
             '<xf numFmtId="4" fontId="1" fillId="0" borderId="0"/></cellXfs></styleSheet>'))
         call zip_add(z, "xl/worksheets/sheet1.xml", str_to_bytes('<worksheet ' // NSS // '><cols><col min="1" ' // &
             'max="1" width="20" customWidth="1"/></cols><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c>' // &
-            '<c r="B1" s="1"><v>1234.5</v></c></row></sheetData><mergeCells><mergeCell ref="A2:B3"/>' // &
+            '<c r="B1" s="1"><v>1234.5</v></c><c r="C1" t="inlineStr"/></row></sheetData><mergeCells><mergeCell ref="A2:B3"/>' // &
             '</mergeCells><drawing r:id="rId1"/></worksheet>'))
         call zip_add(z, "xl/worksheets/_rels/sheet1.xml.rels", str_to_bytes('<Relationships xmlns="http://' // &
             'schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' // RELS // &
@@ -1195,7 +1195,7 @@ contains
         call check(size(d%sheets) == 1, "one sheet")
         if (size(d%sheets) /= 1) return
         associate (s => d%sheets(1))
-            call check(s%name == "Data" .and. s%n_cells == 2, "its name and two cells")
+            call check(s%name == "Data" .and. s%n_cells == 3, "its name and three cells, one an empty inline string")
             call check(s%cells(1)%kind == CELL_STRING .and. s%cells(1)%text == "Total", "a shared string")
             call check(s%cells(2)%kind == CELL_NUMBER .and. s%cells(2)%text == "1,234.50" .and. &
                 d%cell_styles(s%cells(2)%style)%font%bold == 1, "a bold number with thousands and two decimals")
