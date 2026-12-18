@@ -11,7 +11,7 @@ program test_fortooxml
     use fortmath_list, only: NOAD_FRAC, NOAD_OP, FIELD_LIST
     use ooxml_sample, only: docx_sample
     use fortdoc_chart
-    use fortdoc, only: SHAPE_CHART, document_t, doc_add_para, doc_add_run, doc_add_block, BLOCK_PARA
+    use fortdoc, only: SHAPE_CHART, document_t, doc_add_para, doc_add_run, doc_add_block, BLOCK_PARA, doc_add_note
     use fortdoc_edit
     use fortdoc_compare, only: doc_diff
     implicit none
@@ -709,7 +709,43 @@ contains
             call check(run("cd " // dir // " && soffice --headless --convert-to txt written.docx > /dev/null 2>&1 " // &
                 "&& grep -q 'Coil design review' written.txt"), "LibreOffice opens the written Word document")
         call check_column_before()
+        call check_notes_written()
     end subroutine check_written
+
+    subroutine check_notes_written()
+        !! Roman footnote numbers and a note with its own mark come back.
+        type(document_t) :: m
+        type(docx_t) :: e
+        type(status_t) :: st
+        integer :: p, r, n, k
+        character(len=4), parameter :: MARKS(2) = [character(len=4) :: "i", "*"]
+        allocate (m%body(0), m%sections(1))
+        m%default_rp%size = 24
+        m%default_rp%font = "Calibri"
+        m%footnote_format = "lowerRoman"
+        p = doc_add_para(m, pprops_t(), rprops_t())
+        r = doc_add_run(m, RUN_TEXT, "text", rprops_t())
+        do k = 1, 2
+            n = doc_add_note(m, .false.)
+            r = doc_add_run(m, RUN_TEXT, trim(MARKS(k)), rprops_t(valign=1))
+            m%runs(r)%note = n
+        end do
+        m%paras(p)%n_runs = 3
+        call doc_add_block(m, BLOCK_PARA, p, m%body)
+        call docx_write(m, dir // "/notes.docx", st)
+        call docx_open_file(dir // "/notes.docx", e, st)
+        call check(st%ok() .and. doc_diff(m, e) == "" .and. e%footnote_format == "lowerRoman", &
+            "Roman footnote numbers and a note's own mark: " // doc_diff(m, e))
+        ! a picture whose bytes the model cannot give keeps its place
+        r = doc_add_run(m, RUN_IMAGE, "", rprops_t())
+        m%runs(r)%image = "Pictures/missing.png"
+        m%runs(r)%cx = 914400
+        m%runs(r)%cy = 914400
+        m%paras(p)%n_runs = 4
+        call docx_write(m, dir // "/missing.docx", st)
+        call docx_open_file(dir // "/missing.docx", e, st)
+        call check(st%ok() .and. doc_diff(m, e) == "", "a missing picture keeps its frame")
+    end subroutine check_notes_written
 
     subroutine check_column_before()
         !! A column break before a paragraph (OpenDocument's) is written as
