@@ -822,6 +822,7 @@ contains
         call check_notes_written()
         call check_levels_written()
         call check_formatting_written()
+        call check_changes_written()
     end subroutine check_written
 
     subroutine check_formatting_written()
@@ -914,6 +915,66 @@ contains
         if (e%n_comments == 4) call check(e%comments(3)%para == 1 .and. e%comments(3)%last < e%comments(3)%run, &
             "a comment on no text at the end of a paragraph")
     end subroutine check_formatting_written
+
+    subroutine check_changes_written()
+        !! Tracked insertions and deletions of text, of an equation and of a
+        !! paragraph mark, a link on an equation, and a section that ends
+        !! with a table, written and read back the same.
+        use fortdoc, only: doc_add_table, BLOCK_TABLE, CHANGE_INSERT, CHANGE_DELETE, RUN_MATH, section_t
+        use fortmath_tex, only: latex_math_parse
+        type(document_t) :: m
+        type(docx_t) :: e
+        type(status_t) :: st
+        integer :: p, r, t, h, head
+        integer, allocatable :: blocks(:)
+        allocate (m%body(0), m%sections(2))
+        m%default_rp%size = 24
+        m%default_rp%font = "Calibri"
+        p = doc_add_para(m, pprops_t(), rprops_t())
+        r = doc_add_run(m, RUN_TEXT, "kept ", rprops_t())
+        r = doc_add_run(m, RUN_TEXT, "new", rprops_t())
+        m%runs(r)%change = CHANGE_INSERT
+        m%runs(r)%author = "A"
+        r = doc_add_run(m, RUN_TEXT, " gone", rprops_t())
+        m%runs(r)%change = CHANGE_DELETE
+        m%runs(r)%author = "B"
+        call latex_math_parse("x^2", m%math, head)
+        r = doc_add_run(m, RUN_MATH, "x2", rprops_t())
+        m%runs(r)%math = head
+        m%runs(r)%change = CHANGE_DELETE
+        m%runs(r)%author = "B"
+        r = doc_add_run(m, RUN_MATH, "x2", rprops_t())
+        m%runs(r)%math = head
+        m%runs(r)%link = "https://example.org/"
+        m%paras(p)%n_runs = 5
+        m%paras(p)%mark_change = CHANGE_INSERT
+        call doc_add_block(m, BLOCK_PARA, p, m%body)
+        ! a table that ends the first section
+        t = doc_add_table(m)
+        m%tables(t)%grid = [2880]
+        deallocate (m%tables(t)%rows)
+        allocate (m%tables(t)%rows(1))
+        allocate (m%tables(t)%rows(1)%cells(1))
+        m%tables(t)%rows(1)%cells(1)%width = 2880
+        h = doc_add_para(m, pprops_t(), rprops_t())
+        r = doc_add_run(m, RUN_TEXT, "cell", rprops_t())
+        m%paras(h)%n_runs = 1
+        allocate (blocks(0))
+        call doc_add_block(m, BLOCK_PARA, h, blocks)
+        m%tables(t)%rows(1)%cells(1)%blocks = blocks
+        call doc_add_block(m, BLOCK_TABLE, t, m%body)
+        m%sections(1)%last_block = 2
+        m%sections(2)%start = "nextPage"
+        m%sections(2)%top = 2880
+        h = doc_add_para(m, pprops_t(), rprops_t())
+        r = doc_add_run(m, RUN_TEXT, "next", rprops_t())
+        m%paras(h)%n_runs = 1
+        call doc_add_block(m, BLOCK_PARA, h, m%body)
+        call docx_write(m, dir // "/changes.docx", st)
+        call docx_open_file(dir // "/changes.docx", e, st)
+        call check(st%ok() .and. doc_diff(m, e) == "", "tracked changes, an equation's link and a section " // &
+            "ending with a table written and read back: " // doc_diff(m, e))
+    end subroutine check_changes_written
 
     subroutine check_levels_written()
         !! A two-level list written with Word's counting: one instance where

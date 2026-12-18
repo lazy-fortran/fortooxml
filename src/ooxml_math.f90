@@ -94,7 +94,8 @@ contains
         name = xml_local(x, c)
         pr = child(x, c, name // "Pr")
         select case (name)
-        case ("oMath", "e", "oMathPara")
+        case ("oMath", "e", "oMathPara", "ins", "del")
+            ! tracked insertions and deletions: their content
             k = math_read(mt, x, c)
         case ("r")
             k = new_node(mt, M_TEXT)
