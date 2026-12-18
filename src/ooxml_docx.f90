@@ -295,6 +295,7 @@ contains
         call load_theme(d)
         call load_font_table(d)
         call load_settings(d)
+        call note_formats(d, d%parts(1)%xml)
         call load_styles(d)
         call load_numbering(d)
         body = xml_child(d%parts(1)%xml, d%parts(1)%xml%root, d%w, "body")
@@ -568,6 +569,7 @@ contains
                 v = twips(x, k, "val")
                 if (v /= UNSET .and. v >= 0) d%hyphen_limit = v
             end if
+            if (xml_local(x, k) == "footnotePr" .or. xml_local(x, k) == "endnotePr") call note_format(d, x, k)
             if (xml_local(x, k) == "defaultTabStop") then
                 v = twips(x, k, "val")
                 if (v /= UNSET .and. v > 0) d%default_tab = v
@@ -1426,9 +1428,12 @@ contains
         type(pprops_t) :: unused
         type(builder_t) :: text
         integer :: c, e, s, t_first, t_last, n0
+        ! a note referenced with its own mark: the text that follows
+        integer :: custom
         character(len=:), allocatable :: kind, v
         t_first = 0
         t_last = 0
+        custom = 0
         associate (x => d%parts(part)%xml)
             direct = read_rprops(x, xml_child(x, r, d%w, "rPr"), d%w)
         end associate
@@ -1520,16 +1525,21 @@ contains
                         if (d%note_now > 0) then
                             crp = rp
                             if (crp%valign == UNSET) crp%valign = 1
-                            call add_run(d, RUN_TEXT, itoa(d%notes(d%note_now)%number), crp, part, r, link)
+                            call add_run(d, RUN_TEXT, note_label(d, d%note_now), crp, part, r, link)
                         end if
                     else if (xml_is(x, c, d%w, "footnoteReference") .or. &
                         xml_is(x, c, d%w, "endnoteReference")) then
                         call flush()
                         call add_note(d, twips(x, c, "id"), xml_local(x, c) == "endnoteReference")
-                        crp = rp
-                        if (crp%valign == UNSET) crp%valign = 1
-                        call add_run(d, RUN_TEXT, note_label(d, d%n_notes), crp, part, r, link)
-                        d%runs(d%n_runs)%note = d%n_notes
+                        v = xml_attr(x, c, "customMarkFollows")
+                        if (v == "1" .or. v == "true" .or. v == "on") then
+                            custom = d%n_notes
+                        else
+                            crp = rp
+                            if (crp%valign == UNSET) crp%valign = 1
+                            call add_run(d, RUN_TEXT, note_label(d, d%n_notes), crp, part, r, link)
+                            d%runs(d%n_runs)%note = d%n_notes
+                        end if
                     else if (xml_is(x, c, d%w, "drawing")) then
                         call flush()
                         call parse_drawing(d, part, c, rp, r, link)
@@ -1576,6 +1586,8 @@ contains
             end if
             d%runs(d%n_runs)%t_first = t_first
             d%runs(d%n_runs)%t_last = t_last
+            if (custom > 0) d%runs(d%n_runs)%note = custom
+            custom = 0
             call text%clear()
         end subroutine flush
     end subroutine parse_run
@@ -2425,16 +2437,47 @@ contains
     end subroutine add_note
 
     function note_label(d, k) result(s)
-        !! Footnotes count 1, 2, 3; endnotes i, ii, iii as in Word.
+        !! A note's number in its kind's format: by default footnotes count
+        !! 1, 2, 3 and endnotes i, ii, iii, as in Word.
         type(docx_t), intent(in) :: d
         integer, intent(in) :: k
         character(len=:), allocatable :: s
         if (d%notes(k)%endnote) then
-            s = lower_roman(d%notes(k)%number)
+            s = format_number(d%notes(k)%number, trim(d%endnote_format))
         else
-            s = itoa(d%notes(k)%number)
+            s = format_number(d%notes(k)%number, trim(d%footnote_format))
         end if
     end function note_label
+
+    subroutine note_formats(d, x)
+        !! The note formats of the document's sections (the last one's).
+        type(docx_t), intent(inout) :: d
+        type(xml_doc_t), intent(in) :: x
+        integer :: k
+        do k = 1, x%n
+            if (x%nodes(k)%kind /= XML_ELEMENT) cycle
+            if (xml_local(x, k) /= "footnotePr" .and. xml_local(x, k) /= "endnotePr") cycle
+            if (xml_local(x, x%nodes(k)%parent) == "sectPr") call note_format(d, x, k)
+        end do
+    end subroutine note_formats
+
+    subroutine note_format(d, x, k)
+        !! w:numFmt of a w:footnotePr or w:endnotePr.
+        type(docx_t), intent(inout) :: d
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: k
+        integer :: f
+        ! the namespace's number in this part, which need not be d%w's
+        f = xml_child(x, k, xml_ns_number(x, NS_W), "numFmt")
+        if (f == 0) f = xml_child(x, k, xml_ns_number(x, NS_W_STRICT), "numFmt")
+        if (f == 0) return
+        if (len(xml_attr(x, f, "val")) == 0) return
+        if (xml_local(x, k) == "endnotePr") then
+            d%endnote_format = xml_attr(x, f, "val")
+        else
+            d%footnote_format = xml_attr(x, f, "val")
+        end if
+    end subroutine note_format
 
     pure function ascii_lower(s) result(t)
         character(*), intent(in) :: s

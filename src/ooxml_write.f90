@@ -34,6 +34,11 @@ module ooxml_write
         int(z'FF00FF'), int(z'FF0000'), int(z'FFFF00'), int(z'FFFFFF'), int(z'000080'), int(z'008080'), &
         int(z'008000'), int(z'800080'), int(z'800000'), int(z'808000'), int(z'808080'), int(z'C0C0C0')]
 
+    ! a transparent picture of one pixel, for pictures the source lacks
+    integer(int8), parameter :: EMPTY_PNG(70) = int([-119, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, &
+        82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, -60, -119, 0, 0, 0, 13, 73, 68, 65, 84, 120, -100, 99, &
+        96, 96, 96, 96, 0, 0, 0, 5, 0, 1, -91, -10, 69, 64, 0, 0, 0, 0, 73, 69, 78, 68, -82, 66, 96, -126], int8)
+
     type :: writer_t
         type(builder_t) :: rels, types, numbering, nums, notes, endnotes
         type(zip_writer_t) :: zip
@@ -183,7 +188,11 @@ contains
             select case (x%kind)
             case (RUN_TEXT)
                 if (x%note > 0 .and. x%note <= d%n_notes) then
-                    call note(d, w, x%note, rpr, b)
+                    if (allocated(x%text)) then
+                        call note(d, w, x%note, rpr, x%text, b)
+                    else
+                        call note(d, w, x%note, rpr, "", b)
+                    end if
                     return
                 end if
                 inner = ""
@@ -220,12 +229,13 @@ contains
         end associate
     end subroutine run
 
-    recursive subroutine note(d, w, n, rpr, b)
-        !! A footnote or endnote reference, its text in the notes part.
+    recursive subroutine note(d, w, n, rpr, text, b)
+        !! A footnote or endnote reference cited as `text`, its text in the
+        !! notes part.
         class(document_t), intent(in) :: d
         type(writer_t), intent(inout) :: w
         integer, intent(in) :: n
-        character(*), intent(in) :: rpr
+        character(*), intent(in) :: rpr, text
         type(builder_t), intent(inout) :: b
         type(builder_t) :: inner
         character(len=:), allocatable :: kind
@@ -239,8 +249,62 @@ contains
             w%any_notes = .true.
             call w%notes%add('<w:footnote w:id="' // itoa(n) // '">' // inner%str() // '</w:footnote>')
         end if
-        call b%add('<w:r>' // rpr // '<w:' // kind // 'Reference w:id="' // itoa(n) // '"/></w:r>')
+        ! a citation other than the note's number in its format: Word's own
+        ! mark, the text that follows the reference
+        if (text /= number_in(d%notes(n)%number, trim(merge(d%endnote_format, d%footnote_format, &
+            d%notes(n)%endnote))) .or. len(text) == 0) then
+            call b%add('<w:r>' // rpr // '<w:' // kind // 'Reference w:customMarkFollows="1" w:id="' // itoa(n) // &
+                '"/><w:t xml:space="preserve">' // xml_escape(text) // '</w:t></w:r>')
+        else
+            call b%add('<w:r>' // rpr // '<w:' // kind // 'Reference w:id="' // itoa(n) // '"/></w:r>')
+        end if
     end subroutine note
+
+    function number_in(v, fmt) result(s)
+        !! A note number in a Word number format.
+        integer, intent(in) :: v
+        character(*), intent(in) :: fmt
+        character(len=:), allocatable :: s
+        character(len=:), allocatable :: l
+        select case (fmt)
+        case ("lowerRoman", "upperRoman")
+            s = roman(v)
+            if (fmt == "upperRoman") s = upper(s)
+        case ("lowerLetter", "upperLetter")
+            l = achar(iachar("a") + mod(v - 1, 26))
+            s = repeat(l, (v - 1) / 26 + 1)
+            if (fmt == "upperLetter") s = upper(s)
+        case default
+            s = itoa(v)
+        end select
+    end function number_in
+
+    function roman(n) result(r)
+        integer, intent(in) :: n
+        character(len=:), allocatable :: r
+        integer, parameter :: VALS(13) = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+        character(len=2), parameter :: SYMS(13) = ["m ", "cm", "d ", "cd", "c ", "xc", "l ", "xl", &
+            "x ", "ix", "v ", "iv", "i "]
+        integer :: k, rest
+        r = ""
+        rest = max(1, n)
+        do k = 1, 13
+            do while (rest >= VALS(k))
+                r = r // trim(SYMS(k))
+                rest = rest - VALS(k)
+            end do
+        end do
+    end function roman
+
+    function upper(s) result(t)
+        character(*), intent(in) :: s
+        character(len=:), allocatable :: t
+        integer :: k
+        t = s
+        do k = 1, len(t)
+            if (t(k:k) >= "a" .and. t(k:k) <= "z") t(k:k) = achar(iachar(t(k:k)) - 32)
+        end do
+    end function upper
 
     recursive function drawing(d, w, r) result(s)
         !! A picture or a text box: inline, or floating at its offsets with
@@ -262,12 +326,17 @@ contains
                     if (src(1:2) == "./") src = src(3:)
                 end if
                 call d%image(src, data, st)
-                if (.not. st%ok()) return
                 dot = index(src, ".", back=.true.)
                 ext = "png"
                 if (dot > index(src, "/", back=.true.)) ext = to_ext(src(dot + 1:))
                 w%n_pictures = w%n_pictures + 1
-                call add_part(w, "word/media/image" // itoa(w%n_pictures) // "." // ext, data, "")
+                if (st%ok()) then
+                    call add_part(w, "word/media/image" // itoa(w%n_pictures) // "." // ext, data, "")
+                else
+                    ! a picture the source lacks: its frame, empty
+                    ext = "png"
+                    call zip_add(w%zip, "word/media/image" // itoa(w%n_pictures) // ".png", EMPTY_PNG)
+                end if
                 call default_type(w, ext)
                 id = rel(w, "image", "media/image" // itoa(w%n_pictures) // "." // ext)
                 graphic = '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/' // &
@@ -632,7 +701,9 @@ contains
         type(section_t) :: sec
         if (k >= 1 .and. k <= n_sections(d)) sec = d%sections(k)
         refs = header_footer(d, w, sec%header_blocks, "header") // header_footer(d, w, sec%footer_blocks, "footer")
-        s = '<w:sectPr>' // refs // '<w:type w:val="' // trim(sec%start) // '"/><w:pgSz w:w="' // itoa(sec%page_w) // '" w:h="' // itoa(sec%page_h) // '"/>' // &
+        s = '<w:sectPr>' // refs // '<w:footnotePr><w:numFmt w:val="' // trim(d%footnote_format) // &
+            '"/></w:footnotePr><w:endnotePr><w:numFmt w:val="' // trim(d%endnote_format) // &
+            '"/></w:endnotePr><w:type w:val="' // trim(sec%start) // '"/><w:pgSz w:w="' // itoa(sec%page_w) // '" w:h="' // itoa(sec%page_h) // '"/>' // &
             '<w:pgMar w:top="' // itoa(sec%top) // '" w:right="' // itoa(sec%right) // '" w:bottom="' // &
             itoa(sec%bottom) // '" w:left="' // itoa(sec%left) // '" w:header="' // itoa(sec%header) // &
             '" w:footer="' // itoa(sec%footer) // '" w:gutter="0"/>'
