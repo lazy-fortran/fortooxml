@@ -1540,6 +1540,10 @@ contains
                             call add_run(d, RUN_TEXT, note_label(d, d%n_notes), crp, part, r, link)
                             d%runs(d%n_runs)%note = d%n_notes
                         end if
+                    else if (xml_is(x, c, d%w, "commentReference")) then
+                        ! a comment without a range stands at its reference
+                        call flush()
+                        if (comment_index(d, twips(x, c, "id")) == 0) call add_comment(d, twips(x, c, "id"))
                     else if (xml_is(x, c, d%w, "drawing")) then
                         call flush()
                         call parse_drawing(d, part, c, rp, r, link)
@@ -2368,6 +2372,8 @@ contains
         if (.not. allocated(d%open_comments)) return
         k = findloc(d%open_comments, id, 1, back=.true.)
         if (k > 0) d%open_comments = [d%open_comments(1:k - 1), d%open_comments(k + 1:)]
+        k = comment_index(d, id)
+        if (k > 0) d%comments(k)%last = d%n_runs
     end subroutine close_comment
 
     subroutine add_comment(d, id)
@@ -2381,7 +2387,7 @@ contains
             call move_alloc(grown, d%comments)
         end if
         d%n_comments = d%n_comments + 1
-        d%comments(d%n_comments) = comment_t(id=id, run=d%n_runs + 1)
+        d%comments(d%n_comments) = comment_t(id=id, run=d%n_runs + 1, para=d%n_paras)
         allocate (d%comments(d%n_comments)%blocks(0))
     end subroutine add_comment
 

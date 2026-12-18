@@ -57,9 +57,9 @@ module ooxml_write
         ! document's)
         type(builder_t) :: part_rels(4)
         integer :: part = 0
-        ! the comments' part, and the comment whose range is open
+        ! the comments' part, and each comment's first and last run
         type(builder_t) :: comments
-        integer :: comment = 0
+        integer, allocatable :: c_first(:), c_last(:)
         type(zip_writer_t) :: zip
         integer :: n_rels = 0, n_pictures = 0, n_shapes = 0, n_headers = 0
         ! numbering: instances made so far, the last labelled paragraph's
@@ -84,7 +84,10 @@ contains
         integer(int8), allocatable :: bytes(:)
         character(len=:), allocatable :: sect, id
         integer :: k, j
-        allocate (w%abstracts(8))
+        allocate (w%abstracts(8), w%c_first(d%n_comments), w%c_last(d%n_comments))
+        do k = 1, d%n_comments
+            call doc_comment_range(d, k, w%c_first(k), w%c_last(k))
+        end do
         call w%types%add('<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.' // &
             'relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>')
         id = rel(w, "styles", "styles.xml")
@@ -212,47 +215,58 @@ contains
         if (on(d%paras(p)%pp%column_break_before) .and. .not. on(d%paras(p)%pp%page_break_before)) &
             call b%add('<w:r><w:br w:type="column"/></w:r>')
         do j = d%paras(p)%first_run, d%paras(p)%first_run + d%paras(p)%n_runs - 1
+            if (w%part == 0) call comment_starts(d, w, p, j, b)
             call run(d, w, j, b)
+            if (w%part == 0) call comment_ends(d, w, j, b)
         end do
-        ! a comment's range ends here unless later runs go on in it (notes'
-        ! and comments' own runs, which come later, are in none)
-        j = d%paras(p)%first_run + d%paras(p)%n_runs
-        if (w%part == 0 .and. w%comment > 0) then
-            if (.not. any(d%runs(j:d%n_runs)%comment == w%comment)) call comment_turn(d, w, 0, b)
-        end if
+        if (w%part == 0) call comment_tail(d, w, p, b)
         call b%add('</w:p>')
     end subroutine paragraph
 
-    recursive subroutine point_comments(d, w, r, b)
-        !! The comments on no text that stand before run r.
+    recursive subroutine comment_tail(d, w, p, b)
+        !! The comments on no text at the end of paragraph p.
+        class(document_t), intent(in) :: d
+        type(writer_t), intent(inout) :: w
+        integer, intent(in) :: p
+        type(builder_t), intent(inout) :: b
+        integer :: c, lo, hi
+        lo = d%paras(p)%first_run
+        hi = lo + d%paras(p)%n_runs - 1
+        do c = 1, d%n_comments
+            if (d%comments(c)%para /= p .or. w%c_last(c) >= w%c_first(c)) cycle
+            if (w%c_first(c) >= lo .and. w%c_first(c) <= hi) cycle
+            call b%add('<w:commentRangeStart w:id="' // itoa(c) // '"/>')
+            call comment_end(d, w, c, b)
+        end do
+    end subroutine comment_tail
+
+    recursive subroutine comment_starts(d, w, p, r, b)
+        !! The ranges that start before run r, and the comments on no text
+        !! that stand there.
+        class(document_t), intent(in) :: d
+        type(writer_t), intent(inout) :: w
+        integer, intent(in) :: p, r
+        type(builder_t), intent(inout) :: b
+        integer :: c
+        do c = 1, d%n_comments
+            if (w%c_first(c) /= r) cycle
+            if (w%c_last(c) < r .and. d%comments(c)%para > 0 .and. d%comments(c)%para /= p) cycle
+            call b%add('<w:commentRangeStart w:id="' // itoa(c) // '"/>')
+            if (w%c_last(c) < r) call comment_end(d, w, c, b)
+        end do
+    end subroutine comment_starts
+
+    recursive subroutine comment_ends(d, w, r, b)
+        !! The ranges that end after run r.
         class(document_t), intent(in) :: d
         type(writer_t), intent(inout) :: w
         integer, intent(in) :: r
         type(builder_t), intent(inout) :: b
         integer :: c
         do c = 1, d%n_comments
-            if (d%comments(c)%run /= r) cycle
-            if (any(d%runs(1:d%n_runs)%comment == c)) cycle
-            call b%add('<w:commentRangeStart w:id="' // itoa(c) // '"/>')
-            call comment_end(d, w, c, b)
+            if (w%c_last(c) == r .and. w%c_first(c) <= r) call comment_end(d, w, c, b)
         end do
-    end subroutine point_comments
-
-    recursive subroutine comment_turn(d, w, c, b)
-        !! Ends the open comment's range with its reference, and opens that
-        !! of comment c (0 none).
-        class(document_t), intent(in) :: d
-        type(writer_t), intent(inout) :: w
-        integer, intent(in) :: c
-        type(builder_t), intent(inout) :: b
-        if (c == w%comment) return
-        if (w%comment > 0) call comment_end(d, w, w%comment, b)
-        w%comment = 0
-        if (c > 0 .and. c <= d%n_comments) then
-            w%comment = c
-            call b%add('<w:commentRangeStart w:id="' // itoa(c) // '"/>')
-        end if
-    end subroutine comment_turn
+    end subroutine comment_ends
 
     recursive subroutine comment_end(d, w, c, b)
         !! The end of comment c's range, its reference, and its text in the
@@ -281,9 +295,7 @@ contains
         type(builder_t), intent(inout) :: b
         character(len=:), allocatable :: inner, rpr
         associate (x => d%runs(r))
-            if (w%part == 0) call point_comments(d, w, r, b)
             if (x%change == CHANGE_DELETE) return
-            if (w%part == 0) call comment_turn(d, w, x%comment, b)
             rpr = '<w:rPr>' // run_props(x%rp, d%default_rp) // '</w:rPr>'
             select case (x%kind)
             case (RUN_TEXT)

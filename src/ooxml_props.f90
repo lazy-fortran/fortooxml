@@ -373,6 +373,8 @@ contains
             c = int(z'C0C0C0')
         case ("black")
             c = 0
+        case ("white")
+            c = int(z'FFFFFF')
         case default
             c = -1
         end select
