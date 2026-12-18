@@ -720,6 +720,7 @@ contains
         integer :: p, r, k
         allocate (m%body(0), m%sections(1))
         m%default_rp%size = 24
+        m%default_rp%font = "Calibri"
         do k = 1, 2
             p = doc_add_para(m, pprops_t(), rprops_t())
             r = doc_add_run(m, RUN_TEXT, "part", rprops_t())
@@ -730,6 +731,11 @@ contains
         call docx_write(m, dir // "/column.docx", st)
         call docx_open_file(dir // "/column.docx", e, st)
         call check(st%ok() .and. doc_diff(m, e) == "", "a column break before a paragraph written: " // doc_diff(m, e))
+        m%default_rp%font = ""
+        call docx_write(m, dir // "/nofont.docx", st)
+        call docx_open_file(dir // "/nofont.docx", e, st)
+        call check(st%ok() .and. trim(e%runs(e%paras(1)%first_run)%rp%font) == "Calibri", &
+            "text in no named font is Calibri, as layout draws it")
     end subroutine check_column_before
 
     subroutine check_format()
