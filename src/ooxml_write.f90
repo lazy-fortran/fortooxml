@@ -26,6 +26,9 @@ module ooxml_write
     character(*), parameter :: RELS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships", &
         PKG_RELS = "http://schemas.openxmlformats.org/package/2006/relationships", &
         CT_MAIN = "application/vnd.openxmlformats-officedocument.wordprocessingml."
+    ! w:tab kinds by TAB_* (left to clear)
+    character(len=7), parameter :: TAB_NAMES(6) = [character(len=7) :: "left", "center", "right", "decimal", &
+        "bar", "clear"]
     ! Word's highlight colours by name and colour
     character(len=11), parameter :: HL_NAMES(16) = [character(len=11) :: "black", "blue", "cyan", "green", &
         "magenta", "red", "yellow", "white", "darkBlue", "darkCyan", "darkGreen", "darkMagenta", "darkRed", &
@@ -49,6 +52,14 @@ module ooxml_write
 
     type :: writer_t
         type(builder_t) :: rels, types, numbering, nums, notes, endnotes
+        ! relationships of the footnotes, endnotes, the header or footer
+        ! being written and the comments, for `part` 1 to 4 (0 the main
+        ! document's)
+        type(builder_t) :: part_rels(4)
+        integer :: part = 0
+        ! the comments' part, and the comment whose range is open
+        type(builder_t) :: comments
+        integer :: comment = 0
         type(zip_writer_t) :: zip
         integer :: n_rels = 0, n_pictures = 0, n_shapes = 0, n_headers = 0
         ! numbering: instances made so far, the last labelled paragraph's
@@ -86,7 +97,8 @@ contains
             '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' // &
             '</w:styles>', CT_MAIN // "styles+xml")
         call add_part(w, "word/settings.xml", '<w:settings ' // NSW // '><w:defaultTabStop w:val="' // &
-            itoa(d%default_tab) // '"/><w:compat><w:compatSetting w:name="compatibilityMode" ' // &
+            itoa(d%default_tab) // '"/>' // trim(merge("<w:evenAndOddHeaders/>", "                      ", d%even_odd)) // &
+            '<w:compat><w:compatSetting w:name="compatibilityMode" ' // &
             'w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>', &
             CT_MAIN // "settings+xml")
         if (w%n_nums > 0) then
@@ -113,6 +125,14 @@ contains
             call add_part(w, "word/endnotes.xml", '<w:endnotes ' // NSW // '>' // separators("endnote") // &
                 w%endnotes%str() // '</w:endnotes>', CT_MAIN // "endnotes+xml")
         end if
+        if (w%comments%n > 0) then
+            id = rel(w, "comments", "comments.xml")
+            call add_part(w, "word/comments.xml", '<w:comments ' // NSW // '>' // w%comments%str() // &
+                '</w:comments>', CT_MAIN // "comments+xml")
+            call part_rels(w, 4, "word/_rels/comments.xml.rels")
+        end if
+        call part_rels(w, 1, "word/_rels/footnotes.xml.rels")
+        call part_rels(w, 2, "word/_rels/endnotes.xml.rels")
         call zip_add(w%zip, "word/_rels/document.xml.rels", str_to_bytes(decl() // '<Relationships xmlns="' // &
             PKG_RELS // '">' // w%rels%str() // '</Relationships>'))
         call zip_add(w%zip, "_rels/.rels", str_to_bytes(decl() // '<Relationships xmlns="' // PKG_RELS // &
@@ -182,7 +202,7 @@ contains
         type(builder_t), intent(inout) :: b
         character(*), intent(in), optional :: sect
         integer :: j
-        call b%add('<w:p><w:pPr>' // numbering_of(d, w, p) // para_props(d%paras(p)%pp))
+        call b%add('<w:p><w:pPr>' // para_props(d%paras(p)%pp, numbering_of(d, w, p)))
         if (d%paras(p)%level >= 0 .and. d%paras(p)%level < 9) &
             call b%add('<w:outlineLvl w:val="' // itoa(d%paras(p)%level) // '"/>')
         call b%add('<w:rPr>' // run_props(d%paras(p)%mark, d%default_rp) // '</w:rPr>')
@@ -194,8 +214,46 @@ contains
         do j = d%paras(p)%first_run, d%paras(p)%first_run + d%paras(p)%n_runs - 1
             call run(d, w, j, b)
         end do
+        ! a comment's range ends here unless the runs that follow go on in it
+        j = d%paras(p)%first_run + d%paras(p)%n_runs
+        if (w%part == 0 .and. w%comment > 0) then
+            if (j > d%n_runs) then
+                call comment_turn(d, w, 0, b)
+            else if (d%runs(j)%comment /= w%comment) then
+                call comment_turn(d, w, 0, b)
+            end if
+        end if
         call b%add('</w:p>')
     end subroutine paragraph
+
+    recursive subroutine comment_turn(d, w, c, b)
+        !! Ends the open comment's range with its reference, and opens that
+        !! of comment c (0 none); the comment's text goes into its part.
+        class(document_t), intent(in) :: d
+        type(writer_t), intent(inout) :: w
+        integer, intent(in) :: c
+        type(builder_t), intent(inout) :: b
+        type(builder_t) :: inner
+        integer :: saved
+        if (c == w%comment) return
+        if (w%comment > 0) then
+            call b%add('<w:commentRangeEnd w:id="' // itoa(w%comment) // '"/><w:r><w:commentReference w:id="' // &
+                itoa(w%comment) // '"/></w:r>')
+            saved = w%part
+            w%part = 4
+            if (allocated(d%comments(w%comment)%blocks)) call blocks(d, w, d%comments(w%comment)%blocks, inner)
+            w%part = saved
+            if (inner%n == 0) call inner%add('<w:p/>')
+            call w%comments%add('<w:comment w:id="' // itoa(w%comment) // '" w:author="' // &
+                xml_escape(trim(d%comments(w%comment)%author), attribute=.true.) // '">' // inner%str() // &
+                '</w:comment>')
+        end if
+        w%comment = 0
+        if (c > 0 .and. c <= d%n_comments) then
+            w%comment = c
+            call b%add('<w:commentRangeStart w:id="' // itoa(c) // '"/>')
+        end if
+    end subroutine comment_turn
 
     recursive subroutine run(d, w, r, b)
         class(document_t), intent(in) :: d
@@ -205,6 +263,7 @@ contains
         character(len=:), allocatable :: inner, rpr
         associate (x => d%runs(r))
             if (x%change == CHANGE_DELETE) return
+            if (w%part == 0) call comment_turn(d, w, x%comment, b)
             rpr = '<w:rPr>' // run_props(x%rp, d%default_rp) // '</w:rPr>'
             select case (x%kind)
             case (RUN_TEXT)
@@ -246,9 +305,26 @@ contains
                 inner = ""
             end select
             if (len(inner) == 0) return
-            call b%add('<w:r>' // rpr // inner // '</w:r>')
+            call b%add(linked(w, x%link, '<w:r>' // rpr // inner // '</w:r>'))
         end associate
     end subroutine run
+
+    function linked(w, link, runs) result(s)
+        !! Runs inside a hyperlink to `link`: a bookmark ("#name") or an
+        !! address outside the document.
+        type(writer_t), intent(inout) :: w
+        character(len=:), allocatable, intent(in) :: link
+        character(*), intent(in) :: runs
+        character(len=:), allocatable :: s
+        s = runs
+        if (.not. allocated(link)) return
+        if (len(link) == 0) return
+        if (link(1:1) == "#") then
+            s = '<w:hyperlink w:anchor="' // xml_escape(link(2:), attribute=.true.) // '">' // runs // '</w:hyperlink>'
+        else
+            s = '<w:hyperlink r:id="' // rel(w, "hyperlink", link, .true.) // '">' // runs // '</w:hyperlink>'
+        end if
+    end function linked
 
     recursive subroutine note(d, w, n, rpr, text, b)
         !! A footnote or endnote reference cited as `text`, its text in the
@@ -260,8 +336,12 @@ contains
         type(builder_t), intent(inout) :: b
         type(builder_t) :: inner
         character(len=:), allocatable :: kind
+        integer :: saved
         kind = trim(merge("endnote ", "footnote", d%notes(n)%endnote))
+        saved = w%part
+        w%part = merge(2, 1, d%notes(n)%endnote)
         if (allocated(d%notes(n)%blocks)) call blocks(d, w, d%notes(n)%blocks, inner)
+        w%part = saved
         if (inner%n == 0) call inner%add('<w:p/>')
         if (d%notes(n)%endnote) then
             w%any_endnotes = .true.
@@ -463,31 +543,40 @@ contains
         !! A run's formatting in schema order; on/off properties also where
         !! they switch off what the document's defaults switch on.
         type(rprops_t), intent(in) :: r, base
-        character(len=:), allocatable :: s
+        character(len=:), allocatable :: s, fonts, shd
         s = ""
-        if (len_trim(r%font) > 0) s = s // '<w:rFonts w:ascii="' // xml_escape(trim(r%font), attribute=.true.) // &
-            '" w:hAnsi="' // xml_escape(trim(r%font), attribute=.true.) // '" w:cs="' // &
-            xml_escape(trim(r%font), attribute=.true.) // '"/>'
+        fonts = ""
+        if (len_trim(r%font) > 0) fonts = ' w:ascii="' // xml_escape(trim(r%font), attribute=.true.) // &
+            '" w:hAnsi="' // xml_escape(trim(r%font), attribute=.true.) // '"'
+        if (len_trim(r%font_ea) > 0) fonts = fonts // ' w:eastAsia="' // xml_escape(trim(r%font_ea), attribute=.true.) // '"'
+        if (len_trim(r%font_cs) > 0) fonts = fonts // ' w:cs="' // xml_escape(trim(r%font_cs), attribute=.true.) // '"'
+        if (len(fonts) > 0) s = '<w:rFonts' // fonts // '/>'
         s = s // onoff("b", r%bold, base%bold) // onoff("i", r%italic, base%italic) // &
             onoff("caps", r%caps, base%caps) // onoff("smallCaps", r%small_caps, base%small_caps) // &
             onoff("strike", r%strike, base%strike) // onoff("vanish", r%vanish, base%vanish)
         if (r%color /= UNSET .and. r%color >= 0) s = s // '<w:color w:val="' // hex(r%color) // '"/>'
+        if (r%spacing /= UNSET) s = s // '<w:spacing w:val="' // itoa(r%spacing) // '"/>'
+        if (r%scale /= UNSET .and. r%scale > 0) s = s // '<w:w w:val="' // itoa(r%scale) // '"/>'
+        if (r%kern /= UNSET) s = s // '<w:kern w:val="' // itoa(max(0, r%kern)) // '"/>'
         if (r%size /= UNSET .and. r%size > 0) s = s // '<w:sz w:val="' // itoa(r%size) // '"/><w:szCs w:val="' // &
             itoa(r%size) // '"/>'
+        shd = ""
         if (r%highlight /= UNSET .and. r%highlight >= 0) then
             if (any(HL_RGB == r%highlight)) then
                 s = s // '<w:highlight w:val="' // trim(HL_NAMES(findloc(HL_RGB, r%highlight, 1))) // '"/>'
             else
-                s = s // '<w:shd w:val="clear" w:color="auto" w:fill="' // hex(r%highlight) // '"/>'
+                shd = hex(r%highlight)
             end if
+        else if (r%shade /= UNSET .and. r%shade >= 0) then
+            shd = hex(r%shade)
         end if
         if (r%underline /= UNSET .and. r%underline > 0) s = s // '<w:u w:val="single"/>'
-        if (r%shade /= UNSET .and. r%shade >= 0 .and. (r%highlight == UNSET .or. r%highlight < 0)) &
-            s = s // '<w:shd w:val="clear" w:color="auto" w:fill="' // hex(r%shade) // '"/>'
+        if (len(shd) > 0) s = s // '<w:shd w:val="clear" w:color="auto" w:fill="' // shd // '"/>'
         select case (r%valign)
         case (VALIGN_SUPER); s = s // '<w:vertAlign w:val="superscript"/>'
         case (VALIGN_SUB); s = s // '<w:vertAlign w:val="subscript"/>'
         end select
+        if (len_trim(r%lang) > 0) s = s // '<w:lang w:val="' // trim(r%lang) // '"/>'
     end function run_props
 
     function onoff(name, v, base) result(s)
@@ -502,14 +591,40 @@ contains
         end if
     end function onoff
 
-    function para_props(p) result(s)
-        !! Paragraph properties in schema order after w:numPr.
+    function para_props(p, numpr) result(s)
+        !! Paragraph properties in schema order, with the numbering `numpr`.
         type(pprops_t), intent(in) :: p
+        character(*), intent(in) :: numpr
         character(len=:), allocatable :: s
+        character(len=6), parameter :: SIDES(4) = [character(len=6) :: "top", "left", "bottom", "right"]
+        integer :: e, t
         s = ""
         if (on(p%keep_next)) s = s // '<w:keepNext/>'
         if (on(p%keep_lines)) s = s // '<w:keepLines/>'
         if (on(p%page_break_before)) s = s // '<w:pageBreakBefore/>'
+        s = s // numpr
+        if (any(p%border(1:4)%style /= UNSET .and. p%border(1:4)%style /= BORDER_NONE)) then
+            s = s // '<w:pBdr>'
+            do e = 1, 4
+                if (p%border(e)%style /= UNSET .and. p%border(e)%style /= BORDER_NONE) &
+                    s = s // edge(SIDES(e), p%border(e))
+            end do
+            s = s // '</w:pBdr>'
+        end if
+        if (p%n_tabs > 0) then
+            s = s // '<w:tabs>'
+            do t = 1, p%n_tabs
+                s = s // '<w:tab w:val="' // trim(TAB_NAMES(min(6, max(1, p%tab_kind(t))))) // '"'
+                select case (p%tab_leader(t))
+                case (46); s = s // ' w:leader="dot"'
+                case (45); s = s // ' w:leader="hyphen"'
+                case (95); s = s // ' w:leader="underscore"'
+                case (183); s = s // ' w:leader="middleDot"'
+                end select
+                s = s // ' w:pos="' // itoa(p%tab_pos(t)) // '"/>'
+            end do
+            s = s // '</w:tabs>'
+        end if
         s = s // '<w:spacing w:before="' // itoa(set(p%space_before)) // '" w:after="' // itoa(set(p%space_after)) // '"'
         if (p%line /= UNSET) then
             select case (p%line_rule)
@@ -533,24 +648,49 @@ contains
     end function para_props
 
     function cell_props(tc) result(s)
+        !! w:tcPr after w:vMerge, in schema order.
         type(tcprops_t), intent(in) :: tc
         character(len=:), allocatable :: s
-        character(len=6), parameter :: SIDE(4) = [character(len=6) :: "top", "left", "bottom", "right"]
+        character(len=6), parameter :: SIDES(4) = [character(len=6) :: "top", "left", "bottom", "right"]
         integer :: e
         s = '<w:tcBorders>'
         do e = 1, 4
-            if (tc%edge(e)%style == UNSET .or. tc%edge(e)%style == BORDER_NONE) then
-                s = s // '<w:' // trim(SIDE(e)) // ' w:val="nil"/>'
-            else
-                s = s // '<w:' // trim(SIDE(e)) // ' w:val="' // trim(merge("double", "single", &
-                    tc%edge(e)%style == BORDER_DOUBLE)) // '" w:sz="' // itoa(tc%edge(e)%size) // '" w:space="0" w:color="' // &
-                    trim(merge("auto  ", hex(max(0, tc%edge(e)%color)), tc%edge(e)%color < 0)) // '"/>'
-            end if
+            s = s // edge(SIDES(e), tc%edge(e))
         end do
         s = s // '</w:tcBorders>'
         if (tc%fill /= UNSET .and. tc%fill >= 0) s = s // '<w:shd w:val="clear" w:color="auto" w:fill="' // &
             hex(tc%fill) // '"/>'
+        ! all four: Word's are 108 twips at the sides where unset, others' none
+        s = s // '<w:tcMar>'
+        do e = 1, 4
+            s = s // '<w:' // trim(SIDES(e)) // ' w:w="' // itoa(set(tc%margin(e))) // '" w:type="dxa"/>'
+        end do
+        s = s // '</w:tcMar>'
+        select case (tc%valign)
+        case (CELL_TOP); s = s // '<w:vAlign w:val="top"/>'
+        case (CELL_CENTER); s = s // '<w:vAlign w:val="center"/>'
+        case (CELL_BOTTOM); s = s // '<w:vAlign w:val="bottom"/>'
+        end select
     end function cell_props
+
+    function edge(name, e) result(s)
+        !! A border line of a cell or paragraph.
+        character(*), intent(in) :: name
+        type(border_t), intent(in) :: e
+        character(len=:), allocatable :: s, kind
+        if (e%style == UNSET .or. e%style == BORDER_NONE) then
+            s = '<w:' // trim(name) // ' w:val="nil"/>'
+            return
+        end if
+        select case (e%style)
+        case (BORDER_DOUBLE); kind = "double"
+        case (BORDER_DOTTED); kind = "dotted"
+        case (BORDER_DASHED); kind = "dashed"
+        case default; kind = "single"
+        end select
+        s = '<w:' // trim(name) // ' w:val="' // kind // '" w:sz="' // itoa(e%size) // '" w:space="' // &
+            itoa(e%space) // '" w:color="' // trim(merge("auto  ", hex(max(0, e%color)), e%color < 0)) // '"/>'
+    end function edge
 
     ! --- numbering -----------------------------------------------------------
 
@@ -748,7 +888,7 @@ contains
         character(len=:), allocatable :: s
         type(rprops_t) :: none
         s = '<w:docDefaults><w:rPrDefault><w:rPr>' // run_props(d%default_rp, none) // &
-            '</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>' // para_props(d%default_pp) // &
+            '</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>' // para_props(d%default_pp, "") // &
             '</w:pPr></w:pPrDefault></w:docDefaults>'
     end function doc_defaults
 
@@ -761,7 +901,13 @@ contains
         character(len=:), allocatable :: s, refs
         type(section_t) :: sec
         if (k >= 1 .and. k <= n_sections(d)) sec = d%sections(k)
-        refs = header_footer(d, w, sec%header_blocks, "header") // header_footer(d, w, sec%footer_blocks, "footer")
+        refs = header_footer(d, w, sec%header_blocks, "header", "default") // &
+            header_footer(d, w, sec%footer_blocks, "footer", "default")
+        ! also those the settings leave unshown, which Word keeps
+        refs = refs // header_footer(d, w, sec%first_header_blocks, "header", "first") // &
+            header_footer(d, w, sec%first_footer_blocks, "footer", "first") // &
+            header_footer(d, w, sec%even_header_blocks, "header", "even") // &
+            header_footer(d, w, sec%even_footer_blocks, "footer", "even")
         s = '<w:sectPr>' // refs // '<w:footnotePr><w:numFmt w:val="' // trim(d%footnote_format) // &
             '"/></w:footnotePr><w:endnotePr><w:numFmt w:val="' // trim(d%endnote_format) // &
             '"/></w:endnotePr><w:type w:val="' // trim(sec%start) // '"/><w:pgSz w:w="' // itoa(sec%page_w) // '" w:h="' // itoa(sec%page_h) // '"/>' // &
@@ -770,26 +916,34 @@ contains
             '" w:footer="' // itoa(sec%footer) // '" w:gutter="0"/>'
         if (sec%columns > 1) s = s // '<w:cols w:num="' // itoa(sec%columns) // '" w:space="' // &
             itoa(sec%column_space) // '"/>'
+        if (sec%title_page) s = s // '<w:titlePg/>'
         s = s // '</w:sectPr>'
     end function section
 
-    function header_footer(d, w, list, kind) result(s)
+    function header_footer(d, w, list, kind, which) result(s)
+        !! A header or footer part of `which` pages (default, first, even).
         class(document_t), intent(in) :: d
         type(writer_t), intent(inout) :: w
         integer, allocatable, intent(in) :: list(:)
-        character(*), intent(in) :: kind
+        character(*), intent(in) :: kind, which
         character(len=:), allocatable :: s, id
         type(builder_t) :: b
+        integer :: saved
         s = ""
         if (.not. allocated(list)) return
         if (size(list) == 0) return
+        saved = w%part
+        w%part = 3
+        call w%part_rels(3)%clear()
         call blocks(d, w, list, b)
+        w%part = saved
         w%n_headers = w%n_headers + 1
+        call part_rels(w, 3, "word/_rels/" // kind // itoa(w%n_headers) // ".xml.rels")
         call add_part(w, "word/" // kind // itoa(w%n_headers) // ".xml", '<w:' // &
             trim(merge("hdr", "ftr", kind == "header")) // ' ' // NSW // '>' // b%str() // '</w:' // &
             trim(merge("hdr", "ftr", kind == "header")) // '>', CT_MAIN // kind // "+xml")
         id = rel(w, kind, kind // itoa(w%n_headers) // ".xml")
-        s = '<w:' // kind // 'Reference w:type="default" r:id="' // id // '"/>'
+        s = '<w:' // kind // 'Reference w:type="' // which // '" r:id="' // id // '"/>'
     end function header_footer
 
     function separators(kind) result(s)
@@ -827,15 +981,38 @@ contains
         end if
     end subroutine default_type
 
-    function rel(w, kind, target) result(id)
+    function rel(w, kind, target, external) result(id)
+        !! A relationship of the part being written; `external` for a target
+        !! outside the package (a hyperlink's).
         type(writer_t), intent(inout) :: w
         character(*), intent(in) :: kind, target
-        character(len=:), allocatable :: id
+        logical, intent(in), optional :: external
+        character(len=:), allocatable :: id, entry
         w%n_rels = w%n_rels + 1
         id = "rId" // itoa(w%n_rels)
-        call w%rels%add('<Relationship Id="' // id // '" Type="' // RELS // '/' // kind // '" Target="' // &
-            xml_escape(target, attribute=.true.) // '"/>')
+        entry = '<Relationship Id="' // id // '" Type="' // RELS // '/' // kind // '" Target="' // &
+            xml_escape(target, attribute=.true.) // '"'
+        if (present(external)) then
+            if (external) entry = entry // ' TargetMode="External"'
+        end if
+        entry = entry // '/>'
+        if (w%part == 0) then
+            call w%rels%add(entry)
+        else
+            call w%part_rels(w%part)%add(entry)
+        end if
     end function rel
+
+    subroutine part_rels(w, k, name)
+        !! The relationships of part k, where it has any.
+        type(writer_t), intent(inout) :: w
+        integer, intent(in) :: k
+        character(*), intent(in) :: name
+        if (w%part_rels(k)%n == 0) return
+        call zip_add(w%zip, name, str_to_bytes(decl() // '<Relationships xmlns="' // PKG_RELS // '">' // &
+            w%part_rels(k)%str() // '</Relationships>'))
+        call w%part_rels(k)%clear()
+    end subroutine part_rels
 
     function to_ext(e) result(s)
         character(*), intent(in) :: e

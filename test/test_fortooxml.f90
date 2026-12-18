@@ -711,7 +711,82 @@ contains
         call check_column_before()
         call check_notes_written()
         call check_levels_written()
+        call check_formatting_written()
     end subroutine check_written
+
+    subroutine check_formatting_written()
+        !! Character, paragraph and cell formatting, links to an address and
+        !! to a bookmark (also in a header), a comment over two paragraphs and
+        !! a first-page header written and read back the same.
+        use fortdoc, only: doc_add_table, BLOCK_TABLE, TAB_RIGHT, EDGE_BOTTOM, border_t, BORDER_SINGLE, &
+            CELL_CENTER, comment_t
+        type(document_t) :: m
+        type(docx_t) :: e
+        type(status_t) :: st
+        integer :: p, q, r, t, h
+        integer, allocatable :: blocks(:)
+        allocate (m%body(0), m%sections(1))
+        m%default_rp%size = 24
+        m%default_rp%font = "Calibri"
+        m%default_rp%lang = "en-US"
+        p = doc_add_para(m, pprops_t(), rprops_t())
+        m%paras(p)%pp%n_tabs = 1
+        m%paras(p)%pp%tab_pos(1) = 4320
+        m%paras(p)%pp%tab_kind(1) = TAB_RIGHT
+        m%paras(p)%pp%tab_leader(1) = iachar(".")
+        m%paras(p)%pp%border(EDGE_BOTTOM) = border_t(style=BORDER_SINGLE, size=8, color=255)
+        r = doc_add_run(m, RUN_TEXT, "Gesperrt " // char(228) // char(184) // char(173), &
+            rprops_t(spacing=20, scale=90, kern=16, lang="de-AT", font_ea="SimSun", font_cs="Arial"))
+        r = doc_add_run(m, RUN_TEXT, "web", rprops_t())
+        m%runs(r)%link = "https://example.org/a?b=1&c=2"
+        r = doc_add_run(m, RUN_TEXT, "mark", rprops_t())
+        m%runs(r)%link = "#_Toc1"
+        m%runs(r)%comment = 1
+        m%paras(p)%n_runs = 3
+        call doc_add_block(m, BLOCK_PARA, p, m%body)
+        q = doc_add_para(m, pprops_t(), rprops_t())
+        r = doc_add_run(m, RUN_TEXT, "noted", rprops_t())
+        m%runs(r)%comment = 1
+        r = doc_add_run(m, RUN_TEXT, " after", rprops_t())
+        m%paras(q)%n_runs = 2
+        call doc_add_block(m, BLOCK_PARA, q, m%body)
+        t = doc_add_table(m)
+        m%tables(t)%grid = [2880]
+        deallocate (m%tables(t)%rows)
+        allocate (m%tables(t)%rows(1))
+        allocate (m%tables(t)%rows(1)%cells(1))
+        m%tables(t)%rows(1)%cells(1)%width = 2880
+        m%tables(t)%rows(1)%cells(1)%tc%valign = CELL_CENTER
+        m%tables(t)%rows(1)%cells(1)%tc%margin = [0, 57, 0, 57]
+        h = doc_add_para(m, pprops_t(), rprops_t())
+        r = doc_add_run(m, RUN_TEXT, "cell", rprops_t())
+        m%paras(h)%n_runs = 1
+        allocate (blocks(0))
+        call doc_add_block(m, BLOCK_PARA, h, blocks)
+        m%tables(t)%rows(1)%cells(1)%blocks = blocks
+        call doc_add_block(m, BLOCK_TABLE, t, m%body)
+        h = doc_add_para(m, pprops_t(), rprops_t())
+        r = doc_add_run(m, RUN_TEXT, "first", rprops_t())
+        m%runs(r)%link = "https://example.org/"
+        m%paras(h)%n_runs = 1
+        blocks = [integer ::]
+        call doc_add_block(m, BLOCK_PARA, h, blocks)
+        m%sections(1)%first_header_blocks = blocks
+        m%sections(1)%title_page = .true.
+        allocate (m%comments(1))
+        m%n_comments = 1
+        m%comments(1) = comment_t(id=1, author="A. Reviewer")
+        h = doc_add_para(m, pprops_t(), rprops_t())
+        r = doc_add_run(m, RUN_TEXT, "why?", rprops_t())
+        m%paras(h)%n_runs = 1
+        blocks = [integer ::]
+        call doc_add_block(m, BLOCK_PARA, h, blocks)
+        m%comments(1)%blocks = blocks
+        call docx_write(m, dir // "/formatting.docx", st)
+        call docx_open_file(dir // "/formatting.docx", e, st)
+        call check(st%ok() .and. doc_diff(m, e) == "", "formatting, links, a comment and a first-page header " // &
+            "written and read back: " // doc_diff(m, e))
+    end subroutine check_formatting_written
 
     subroutine check_levels_written()
         !! A two-level list written with Word's counting: one instance where
