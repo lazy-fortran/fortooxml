@@ -162,6 +162,9 @@ contains
         call b%add('<w:rPr>' // run_props(d%paras(p)%mark, d%default_rp) // '</w:rPr>')
         if (present(sect)) call b%add(sect)
         call b%add('</w:pPr>')
+        ! OpenDocument's column break before a paragraph: Word's at its start
+        if (on(d%paras(p)%pp%column_break_before) .and. .not. on(d%paras(p)%pp%page_break_before)) &
+            call b%add('<w:r><w:br w:type="column"/></w:r>')
         do j = d%paras(p)%first_run, d%paras(p)%first_run + d%paras(p)%n_runs - 1
             call run(d, w, j, b)
         end do
