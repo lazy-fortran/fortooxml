@@ -1146,7 +1146,7 @@ contains
             '</Relationships>'))
         call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // NSW // &
             ' ' // NSM // '><w:body><w:p><m:oMathPara><m:oMath><m:nary><m:naryPr><m:chr m:val="' // &
-            achar(226) // achar(136) // achar(145) // '"/></m:naryPr><m:sub><m:r><m:t>i</m:t></m:r></m:sub>' // &
+            achar(226) // achar(136) // achar(145) // '"/></m:naryPr><m:sub><m:r><w:rPr><w:sz w:val="18"/></w:rPr><m:t>i</m:t></m:r></m:sub>' // &
             '<m:sup/><m:e><m:r><m:t>x</m:t></m:r></m:e></m:nary><m:nary><m:sub><m:r><m:t>0</m:t></m:r>' // &
             '</m:sub><m:sup/><m:e><m:r><m:t>y</m:t></m:r></m:e></m:nary><m:r><m:rPr><m:scr m:val="double-struck"/>' // &
             '<m:nor/></m:rPr><m:t>F G</m:t></m:r></m:oMath></m:oMathPara></w:p>' // &
@@ -1156,6 +1156,7 @@ contains
         call check(st%ok(), "a sum and an integral open")
         if (.not. st%ok()) return
         root = d%runs(d%paras(1)%first_run)%math
+        call check(d%runs(d%paras(1)%first_run)%rp%size == 18, "an equation sized by its first math run")
         ! the sum, its summand, the integral, its integrand, then F and G
         associate (sum => d%math%noads(root), int => d%math%noads(d%math%noads(d%math%noads(root)%next)%next))
             call check(sum%kind == NOAD_OP .and. sum%limits .and. int%kind == NOAD_OP .and. .not. int%limits, &

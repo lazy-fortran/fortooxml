@@ -224,7 +224,7 @@ contains
         end associate
     end subroutine node
 
-    subroutine equation_array(mt, a, rows, id)
+    recursive subroutine equation_array(mt, a, rows, id)
         !! Rows aligned at their & marks: the pieces between marks are
         !! columns, right and left aligned in turn.
         type(math_t), intent(in) :: mt
@@ -288,7 +288,7 @@ contains
         a%noads(id)%matrix_cells = reshape(cells, [nr * nc])
     end subroutine equation_array
 
-    integer function base(mt, a, k) result(id)
+    recursive integer function base(mt, a, k) result(id)
         !! The nucleus for scripts: a single character's own noad (so its
         !! italic correction and cut-ins count), else the row as a group.
         type(math_t), intent(in) :: mt
