@@ -205,7 +205,10 @@ contains
                 inner = drawing(d, w, r)
             case (RUN_MATH)
                 ! Office Math stands in the paragraph, not in a run
-                inner = '<m:oMath>' // noad_to_omml(d%math, x%math, rpr) // '</m:oMath>'
+                inner = noad_to_omml(d%math, x%math, rpr)
+                ! an empty equation keeps its formatting in an empty run
+                if (len(inner) == 0) inner = '<m:r>' // rpr // '<m:t></m:t></m:r>'
+                inner = '<m:oMath>' // inner // '</m:oMath>'
                 if (x%display) inner = '<m:oMathPara>' // inner // '</m:oMathPara>'
                 call b%add(inner)
                 return
