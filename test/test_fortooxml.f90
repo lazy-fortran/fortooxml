@@ -12,6 +12,8 @@ program test_fortooxml
     use ooxml_sample, only: docx_sample
     use fortdoc_chart
     use fortdoc, only: SHAPE_CHART
+    use fortdoc_edit
+    use fortdoc_compare, only: doc_diff
     implicit none
     integer :: failures, checked
     character(len=:), allocatable :: dir
@@ -24,6 +26,7 @@ program test_fortooxml
     call check_table_style()
     call check_lists()
     call check_edit()
+    call check_editable()
     call check_format()
     call check_track()
     call check_tables_pictures()
@@ -636,6 +639,50 @@ contains
                 "&& grep -q 'Summary' typed.txt && grep -q 'very strong' typed.txt"), &
                 "LibreOffice opens the edited document and sees the edits")
     end subroutine check_edit
+
+    subroutine check_editable()
+        !! The sample edited only through the format-independent interface,
+        !! saved and read again.
+        class(editable_t), allocatable :: d
+        type(docx_t) :: w, e
+        type(status_t) :: st
+        integer, allocatable :: body(:)
+        integer :: k, first
+        character(len=:), allocatable :: name, text
+        call docx_open(sample(), w, st)
+        allocate (d, source=w)
+        body = doc_body_paras(d)
+        k = body(2)
+        first = d%paras(k)%first_run
+        call d%insert(edit_place_t(k, first, 0), "Now ", st)
+        call check(st%ok() .and. doc_para_text(d, k) == "Now The field is strong and steady, see the report.", &
+            "typing through the interface")
+        call d%format(doc_place_at(d, k, 0), doc_place_at(d, k, 3), PROP_BOLD, "on", st)
+        call check(st%ok() .and. d%runs(d%paras(k)%first_run)%rp%bold == 1, "bold through the interface")
+        call d%format(doc_place_at(d, k, 0), doc_place_at(d, k, 3), PROP_SIZE, "14", st)
+        call check(st%ok() .and. d%runs(d%paras(k)%first_run)%rp%size == 28, "a size in points")
+        call d%para_prop(k, PARA_ALIGN, "justify", st)
+        call check(st%ok() .and. d%paras(k)%pp%align == ALIGN_BOTH, "justified through the interface")
+        call d%para_prop(k, PARA_INDENT_FIRST, "-18", st)
+        call d%para_prop(k, PARA_INDENT_LEFT, "36", st)
+        call check(st%ok() .and. d%paras(k)%pp%ind_left == 720 .and. d%paras(k)%pp%ind_first == -360, &
+            "a hanging indent kept when the left indent changes")
+        call d%para_prop(k, PARA_SPACE_AFTER, "6", st)
+        call check(st%ok() .and. d%paras(k)%pp%space_after == 120 .and. d%paras(k)%pp%ind_left == 720, &
+            "spacing set, the indent kept")
+        call d%para_style(k, "heading 1", st)
+        call check(st%ok() .and. d%paras(k)%level == 0, "a paragraph style by the name Word shows")
+        call d%para_style(k, "No such style", st)
+        call check(.not. st%ok(), "an unknown style is refused")
+        call d%part_text(1, name, text)
+        call check(d%part_count() >= 1 .and. name == "word/document.xml" .and. index(text, ">Now<") > 0, &
+            "the parts for undo")
+        call d%save(dir // "/editable.docx", st)
+        call docx_open_file(dir // "/editable.docx", e, st)
+        body = doc_body_paras(e)
+        call check(st%ok() .and. doc_para_text(e, body(2)) == doc_para_text(d, k) .and. &
+            doc_diff(d, e) == "", "the saved document reads as edited")
+    end subroutine check_editable
 
     subroutine check_format()
         !! Bold on part of a run splits it, italic on a whole run keeps it with

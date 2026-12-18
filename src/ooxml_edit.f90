@@ -11,13 +11,12 @@ module ooxml_edit
         xml_attr, xml_content, xml_parse, xml_ns_number, XML_ELEMENT
     use ooxml_package, only: package_t, package_replace, package_save, package_has, package_add_rel, &
         package_add_default, package_part, REL_IMAGE, REL_NUMBERING, package_add_override
+    use fortdoc_edit, only: edit_place_t, doc_place_index, doc_place_at, doc_run_length
     use ooxml_docx, only: docx_t, run_t, docx_load, RUN_TEXT, CHANGE_INSERT, CHANGE_DELETE, rel_target
     implicit none
     private
 
-    type, public :: edit_place_t
-        integer :: para = 0, run = 0, offset = 0
-    end type edit_place_t
+    public :: edit_place_t
 
     public :: docx_insert, docx_delete, docx_split, docx_restore, docx_save, docx_reload, &
         docx_place_index, docx_place_at, docx_format, docx_para_style, docx_review, &
@@ -1721,13 +1720,7 @@ contains
         !! picture counting one), which edits inside the paragraph keep.
         type(docx_t), intent(in) :: d
         type(edit_place_t), intent(in) :: at
-        integer :: j
-        k = 0
-        if (at%para < 1 .or. at%para > d%n_paras .or. at%run == 0) return
-        do j = d%paras(at%para)%first_run, at%run - 1
-            k = k + run_length(d, j)
-        end do
-        k = k + at%offset
+        k = doc_place_index(d, at)
     end function docx_place_index
 
     type(edit_place_t) function docx_place_at(d, para, index) result(at)
@@ -1735,29 +1728,8 @@ contains
         !! holds it, at the end of a run rather than the start of the next.
         type(docx_t), intent(in) :: d
         integer, intent(in) :: para, index
-        integer :: j, k, n
-        at = edit_place_t(para, 0, 0)
-        if (para < 1 .or. para > d%n_paras) return
-        k = 0
-        do j = d%paras(para)%first_run, d%paras(para)%first_run + d%paras(para)%n_runs - 1
-            n = run_length(d, j)
-            at = edit_place_t(para, j, min(n, index - k))
-            if (index - k <= n .and. d%runs(j)%kind == RUN_TEXT) return
-            if (index - k < n) return
-            k = k + n
-        end do
+        at = doc_place_at(d, para, index)
     end function docx_place_at
-
-    integer function run_length(d, j) result(n)
-        type(docx_t), intent(in) :: d
-        integer, intent(in) :: j
-        if (d%runs(j)%kind == RUN_TEXT) then
-            n = 0
-            if (allocated(d%runs(j)%text)) n = len(d%runs(j)%text)
-        else
-            n = 1
-        end if
-    end function run_length
 
     type(edit_place_t) function normal(d, at) result(p)
         !! Run 0 of a paragraph with runs as the start of its first run, and

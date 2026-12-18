@@ -15,6 +15,7 @@ module ooxml_docx
     use ooxml_math, only: math_t, math_read, M_TEXT
     use ooxml_omml, only: omml_list
     use fortdoc_model
+    use fortdoc_edit, only: editable_t, edit_place_t, doc_para_text, doc_body_paras
     use ooxml_props, only: LINE_AUTO, rprops_t, pprops_t, tcprops_t, merge_r, merge_p, merge_tc, read_rprops, &
         read_pprops, read_tcprops, border_t, read_border_of, UNSET, twips, hex_color, on_off, EDGE_TOP, EDGE_LEFT, EDGE_BOTTOM, &
         EDGE_RIGHT, EDGE_INSIDE_H, EDGE_INSIDE_V
@@ -86,7 +87,7 @@ module ooxml_docx
         logical :: overridden(0:8) = .false.   ! its start override was applied
     end type num_t
 
-    type, public, extends(document_t) :: docx_t
+    type, public, extends(editable_t) :: docx_t
         !! A Word document: the common model with the package it was read
         !! from, its parts' XML (the anchors of edits), styles and numbering.
         type(package_t) :: pkg
@@ -114,7 +115,119 @@ module ooxml_docx
         logical :: toc_entry = .false.
     contains
         procedure :: image => docx_image
+        ! the format-independent edits (fortdoc_edit), in ooxml_docx_editable
+        procedure :: insert => docx_e_insert
+        procedure :: delete => docx_e_delete
+        procedure :: split => docx_e_split
+        procedure :: format => docx_e_format
+        procedure :: para_style => docx_e_para_style
+        procedure :: para_prop => docx_e_para_prop
+        procedure :: list => docx_e_list
+        procedure :: review => docx_e_review
+        procedure :: insert_picture => docx_e_insert_picture
+        procedure :: insert_table => docx_e_insert_table
+        procedure :: insert_row => docx_e_insert_row
+        procedure :: delete_row => docx_e_delete_row
+        procedure :: save => docx_e_save
+        procedure :: part_count => docx_e_n_parts
+        procedure :: part_text => docx_e_part
+        procedure :: restore => docx_e_restore
     end type docx_t
+
+    interface
+        module subroutine docx_e_insert(d, at, text, st, author)
+            class(docx_t), intent(inout) :: d
+            type(edit_place_t), intent(in) :: at
+            character(*), intent(in) :: text
+            type(status_t), intent(out) :: st
+            character(*), intent(in), optional :: author
+        end subroutine docx_e_insert
+        module subroutine docx_e_delete(d, from, to, st, author)
+            class(docx_t), intent(inout) :: d
+            type(edit_place_t), intent(in) :: from, to
+            type(status_t), intent(out) :: st
+            character(*), intent(in), optional :: author
+        end subroutine docx_e_delete
+        module subroutine docx_e_split(d, at, st, author)
+            class(docx_t), intent(inout) :: d
+            type(edit_place_t), intent(in) :: at
+            type(status_t), intent(out) :: st
+            character(*), intent(in), optional :: author
+        end subroutine docx_e_split
+        module subroutine docx_e_format(d, from, to, prop, value, st)
+            class(docx_t), intent(inout) :: d
+            type(edit_place_t), intent(in) :: from, to
+            integer, intent(in) :: prop
+            character(*), intent(in) :: value
+            type(status_t), intent(out) :: st
+        end subroutine docx_e_format
+        module subroutine docx_e_para_style(d, para, style, st)
+            class(docx_t), intent(inout) :: d
+            integer, intent(in) :: para
+            character(*), intent(in) :: style
+            type(status_t), intent(out) :: st
+        end subroutine docx_e_para_style
+        module subroutine docx_e_para_prop(d, para, prop, value, st)
+            class(docx_t), intent(inout) :: d
+            integer, intent(in) :: para, prop
+            character(*), intent(in) :: value
+            type(status_t), intent(out) :: st
+        end subroutine docx_e_para_prop
+        module subroutine docx_e_list(d, first, last, kind, st)
+            class(docx_t), intent(inout) :: d
+            integer, intent(in) :: first, last
+            character(*), intent(in) :: kind
+            type(status_t), intent(out) :: st
+        end subroutine docx_e_list
+        module subroutine docx_e_review(d, accept, first, last, st)
+            class(docx_t), intent(inout) :: d
+            logical, intent(in) :: accept
+            integer, intent(in) :: first, last
+            type(status_t), intent(out) :: st
+        end subroutine docx_e_review
+        module subroutine docx_e_insert_picture(d, at, bytes, ext, cx, cy, st)
+            class(docx_t), intent(inout) :: d
+            type(edit_place_t), intent(in) :: at
+            integer(int8), intent(in) :: bytes(:)
+            character(*), intent(in) :: ext
+            integer(int64), intent(in) :: cx, cy
+            type(status_t), intent(out) :: st
+        end subroutine docx_e_insert_picture
+        module subroutine docx_e_insert_table(d, para, rows, cols, st)
+            class(docx_t), intent(inout) :: d
+            integer, intent(in) :: para, rows, cols
+            type(status_t), intent(out) :: st
+        end subroutine docx_e_insert_table
+        module subroutine docx_e_insert_row(d, para, below, st)
+            class(docx_t), intent(inout) :: d
+            integer, intent(in) :: para
+            logical, intent(in) :: below
+            type(status_t), intent(out) :: st
+        end subroutine docx_e_insert_row
+        module subroutine docx_e_delete_row(d, para, st)
+            class(docx_t), intent(inout) :: d
+            integer, intent(in) :: para
+            type(status_t), intent(out) :: st
+        end subroutine docx_e_delete_row
+        module subroutine docx_e_save(d, path, st)
+            class(docx_t), intent(in) :: d
+            character(*), intent(in) :: path
+            type(status_t), intent(out) :: st
+        end subroutine docx_e_save
+        module integer function docx_e_n_parts(d)
+            class(docx_t), intent(in) :: d
+        end function docx_e_n_parts
+        module subroutine docx_e_part(d, k, name, text)
+            class(docx_t), intent(in) :: d
+            integer, intent(in) :: k
+            character(len=:), allocatable, intent(out) :: name, text
+        end subroutine docx_e_part
+        module subroutine docx_e_restore(d, name, text, st)
+            class(docx_t), intent(inout) :: d
+            character(*), intent(in) :: name, text
+            type(status_t), intent(out) :: st
+        end subroutine docx_e_restore
+    end interface
 
     ! the common model, for readers of this module
     public :: document_t, run_t, comment_t, note_t, para_t, cell_t, row_t, table_t, block_t, section_t, &
@@ -2823,39 +2936,14 @@ contains
         type(docx_t), intent(in) :: d
         integer, intent(in) :: k
         character(len=:), allocatable :: s
-        type(builder_t) :: b
-        integer :: j
-        do j = d%paras(k)%first_run, d%paras(k)%first_run + d%paras(k)%n_runs - 1
-            if (d%runs(j)%change == CHANGE_DELETE) cycle
-            select case (d%runs(j)%kind)
-            case (RUN_TEXT)
-                call b%add(d%runs(j)%text)
-            case (RUN_TAB)
-                call b%add(achar(9))
-            case (RUN_BREAK, RUN_PAGE_BREAK, RUN_COLUMN_BREAK)
-                call b%add(achar(10))
-            end select
-        end do
-        s = b%str()
+        s = doc_para_text(d, k)
     end function docx_para_text
 
     function docx_body_paras(d) result(list)
         !! Paragraphs directly in the body, in order (tables left out).
         type(docx_t), intent(in) :: d
         integer, allocatable :: list(:)
-        integer :: k, n
-        n = 0
-        do k = 1, size(d%body)
-            if (d%blocks(d%body(k))%kind == BLOCK_PARA) n = n + 1
-        end do
-        allocate (list(n))
-        n = 0
-        do k = 1, size(d%body)
-            if (d%blocks(d%body(k))%kind == BLOCK_PARA) then
-                n = n + 1
-                list(n) = d%blocks(d%body(k))%index
-            end if
-        end do
+        list = doc_body_paras(d)
     end function docx_body_paras
 
     function docx_font(d, rp) result(family)
