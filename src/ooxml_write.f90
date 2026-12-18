@@ -7,7 +7,7 @@ module ooxml_write
     !! the model's: a numbering instance starts where a list's numbers do not
     !! go on by one.
     use iso_fortran_env, only: int8, int64
-    use fortstd, only: status_t, builder_t, write_file, str_to_bytes
+    use fortstd, only: status_t, builder_t, write_file, str_to_bytes, replace_all
     use fortstd_xml, only: xml_escape
     use fortzip, only: zip_writer_t, zip_add, zip_finish
     use fortdoc
@@ -29,6 +29,8 @@ module ooxml_write
     ! w:tab kinds by TAB_* (left to clear)
     character(len=7), parameter :: TAB_NAMES(6) = [character(len=7) :: "left", "center", "right", "decimal", &
         "bar", "clear"]
+    ! the first number of tracked changes, past the comments'
+    integer, parameter :: CHANGE_IDS = 100000
     ! Word's highlight colours by name and colour
     character(len=11), parameter :: HL_NAMES(16) = [character(len=11) :: "black", "blue", "cyan", "green", &
         "magenta", "red", "yellow", "white", "darkBlue", "darkCyan", "darkGreen", "darkMagenta", "darkRed", &
@@ -62,6 +64,9 @@ module ooxml_write
         integer, allocatable :: c_first(:), c_last(:)
         type(zip_writer_t) :: zip
         integer :: n_rels = 0, n_pictures = 0, n_shapes = 0, n_headers = 0
+        ! tracked changes written, numbered from CHANGE_IDS on, apart from
+        ! the comments' numbers
+        integer :: n_changes = 0
         ! numbering: instances made so far, the last labelled paragraph's
         ! list, label pattern and number, and its instance
         ! numbering: abstract lists, one per list of the model; the
@@ -163,8 +168,12 @@ contains
                     if (blk%kind == BLOCK_PARA) then
                         call paragraph(d, w, blk%index, b, section(d, w, s))
                     else
+                        ! Word keeps a section's end in a paragraph: one with
+                        ! a hidden mark one point high, which readers drop
                         call table(d, w, blk%index, b)
-                        call b%add('<w:p><w:pPr>' // section(d, w, s) // '</w:pPr></w:p>')
+                        call b%add('<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" ' // &
+                            'w:lineRule="exact"/><w:rPr><w:vanish/><w:sz w:val="2"/><w:szCs w:val="2"/></w:rPr>' // &
+                            section(d, w, s) // '</w:pPr></w:p>')
                     end if
                     s = s + 1
                 else if (blk%kind == BLOCK_TABLE) then
@@ -208,7 +217,7 @@ contains
         call b%add('<w:p><w:pPr>' // para_props(d%paras(p)%pp, numbering_of(d, w, p)))
         if (d%paras(p)%level >= 0 .and. d%paras(p)%level < 9) &
             call b%add('<w:outlineLvl w:val="' // itoa(d%paras(p)%level) // '"/>')
-        call b%add('<w:rPr>' // run_props(d%paras(p)%mark, d%default_rp) // '</w:rPr>')
+        call b%add('<w:rPr>' // mark_tracked(d, w, p) // run_props(d%paras(p)%mark, d%default_rp) // '</w:rPr>')
         if (present(sect)) call b%add(sect)
         call b%add('</w:pPr>')
         ! OpenDocument's column break before a paragraph: Word's at its start
@@ -294,24 +303,25 @@ contains
         integer, intent(in) :: r
         type(builder_t), intent(inout) :: b
         character(len=:), allocatable :: inner, rpr
+        type(builder_t) :: nb
         associate (x => d%runs(r))
-            if (x%change == CHANGE_DELETE) return
             rpr = '<w:rPr>' // run_props(x%rp, d%default_rp) // '</w:rPr>'
             select case (x%kind)
             case (RUN_TEXT)
                 if (x%note > 0 .and. x%note <= d%n_notes) then
                     if (allocated(x%text)) then
-                        call note(d, w, x%note, rpr, x%text, b)
+                        call note(d, w, x%note, rpr, x%text, nb)
                     else
-                        call note(d, w, x%note, rpr, "", b)
+                        call note(d, w, x%note, rpr, "", nb)
                     end if
+                    call b%add(tracked(d, w, r, nb%str()))
                     return
                 end if
                 inner = ""
                 if (allocated(x%text)) inner = '<w:t xml:space="preserve">' // xml_escape(x%text) // '</w:t>'
                 if (x%field == "page" .or. x%field == "numpages") then
                     call b%add('<w:fldSimple w:instr=" ' // trim(merge("PAGE    ", "NUMPAGES", x%field == "page")) // &
-                        ' "><w:r>' // rpr // inner // '</w:r></w:fldSimple>')
+                        ' ">' // tracked(d, w, r, '<w:r>' // rpr // inner // '</w:r>') // '</w:fldSimple>')
                     return
                 end if
             case (RUN_TAB)
@@ -329,17 +339,64 @@ contains
                 inner = noad_to_omml(d%math, x%math, rpr)
                 ! an empty equation keeps its formatting in an empty run
                 if (len(inner) == 0) inner = '<m:r>' // rpr // '<m:t></m:t></m:r>'
+                ! a tracked equation: its content in the insertion or deletion
+                if (x%change /= CHANGE_NONE) then
+                    w%n_changes = w%n_changes + 1
+                    inner = '<w:' // trim(merge("ins", "del", x%change == CHANGE_INSERT)) // ' w:id="' // &
+                        itoa(CHANGE_IDS + w%n_changes) // '" w:author="' // &
+                        xml_escape(trim(x%author), attribute=.true.) // '">' // inner // '</w:' // &
+                        trim(merge("ins", "del", x%change == CHANGE_INSERT)) // '>'
+                end if
                 inner = '<m:oMath>' // inner // '</m:oMath>'
                 if (x%display) inner = '<m:oMathPara>' // inner // '</m:oMathPara>'
-                call b%add(inner)
+                call b%add(linked(w, x%link, inner))
                 return
             case default
                 inner = ""
             end select
             if (len(inner) == 0) return
-            call b%add(linked(w, x%link, '<w:r>' // rpr // inner // '</w:r>'))
+            call b%add(linked(w, x%link, tracked(d, w, r, '<w:r>' // rpr // inner // '</w:r>')))
         end associate
     end subroutine run
+
+    function tracked(d, w, r, runs) result(s)
+        !! Runs of run r as its tracked insertion or deletion.
+        class(document_t), intent(in) :: d
+        type(writer_t), intent(inout) :: w
+        integer, intent(in) :: r
+        character(*), intent(in) :: runs
+        character(len=:), allocatable :: s
+        s = runs
+        if (d%runs(r)%change == CHANGE_NONE) return
+        w%n_changes = w%n_changes + 1
+        if (d%runs(r)%change == CHANGE_INSERT) then
+            s = '<w:ins w:id="' // itoa(CHANGE_IDS + w%n_changes) // '" w:author="' // &
+                xml_escape(trim(d%runs(r)%author), attribute=.true.) // '">' // s // '</w:ins>'
+        else
+            s = replace_all(replace_all(s, '<w:t ', '<w:delText '), '</w:t>', '</w:delText>')
+            s = '<w:del w:id="' // itoa(CHANGE_IDS + w%n_changes) // '" w:author="' // &
+                xml_escape(trim(d%runs(r)%author), attribute=.true.) // '">' // s // '</w:del>'
+        end if
+    end function tracked
+
+    function mark_tracked(d, w, p) result(s)
+        !! Paragraph p's mark as a tracked insertion or deletion, by the
+        !! author of its last changed run.
+        class(document_t), intent(in) :: d
+        type(writer_t), intent(inout) :: w
+        integer, intent(in) :: p
+        character(len=:), allocatable :: s, author
+        integer :: j
+        s = ""
+        if (d%paras(p)%mark_change == CHANGE_NONE) return
+        author = ""
+        do j = d%paras(p)%first_run, d%paras(p)%first_run + d%paras(p)%n_runs - 1
+            if (d%runs(j)%change /= CHANGE_NONE) author = trim(d%runs(j)%author)
+        end do
+        w%n_changes = w%n_changes + 1
+        s = '<w:' // trim(merge("ins", "del", d%paras(p)%mark_change == CHANGE_INSERT)) // ' w:id="' // &
+            itoa(CHANGE_IDS + w%n_changes) // '" w:author="' // xml_escape(author, attribute=.true.) // '"/>'
+    end function mark_tracked
 
     function linked(w, link, runs) result(s)
         !! Runs inside a hyperlink to `link`: a bookmark ("#name") or an

@@ -1246,6 +1246,12 @@ contains
         d%paras(k)%n_runs = d%n_runs - d%paras(k)%first_run + 1
         call add_block(d, BLOCK_PARA, k, list)
         call read_boxes(d, d%paras(k)%first_run, d%n_runs)
+        ! an empty paragraph with a hidden mark that only ends a section
+        ! after a table is not text (as Word's writers make it)
+        if (sect > 0 .and. part == 1 .and. d%paras(k)%n_runs == 0 .and. d%paras(k)%mark%vanish == 1 .and. &
+            size(list) > 1) then
+            if (d%blocks(list(size(list) - 1))%kind == BLOCK_TABLE) list = list(1:size(list) - 1)
+        end if
         if (sect > 0 .and. part == 1) call add_section(d, part, sect)
     end subroutine parse_paragraph
 
@@ -1387,6 +1393,7 @@ contains
                 root = math_read(d%omml, x, e)
                 call add_run(d, RUN_MATH, plain(root), rp, part, e, link)
                 d%runs(d%n_runs)%math = omml_list(d%omml, root, d%math)
+                call math_change(e)
                 return
             end if
             c = x%nodes(e)%first
@@ -1397,12 +1404,36 @@ contains
                         call add_run(d, RUN_MATH, plain(root), rp, part, c, link)
                         d%runs(d%n_runs)%math = omml_list(d%omml, root, d%math)
                         d%runs(d%n_runs)%display = .true.
+                        call math_change(c)
                     end if
                 end if
                 c = x%nodes(c)%next
             end do
         end associate
     contains
+        subroutine math_change(m)
+            !! An equation inserted or deleted as a whole: the content of
+            !! m:oMath m in one w:ins or w:del.
+            integer, intent(in) :: m
+            integer :: j
+            associate (x => d%parts(part)%xml)
+                j = x%nodes(m)%first
+                do while (j > 0)
+                    if (x%nodes(j)%kind == XML_ELEMENT) exit
+                    j = x%nodes(j)%next
+                end do
+                if (j == 0) return
+                if (xml_is(x, j, d%w, "ins")) then
+                    d%runs(d%n_runs)%change = CHANGE_INSERT
+                else if (xml_is(x, j, d%w, "del")) then
+                    d%runs(d%n_runs)%change = CHANGE_DELETE
+                else
+                    return
+                end if
+                d%runs(d%n_runs)%author = xml_attr(x, j, "author")
+            end associate
+        end subroutine math_change
+
         recursive function plain(k) result(t)
             integer, intent(in) :: k
             character(len=:), allocatable :: t
