@@ -505,10 +505,12 @@ contains
         character(len=:), allocatable :: s, data, ext, id, graphic, src
         type(builder_t) :: inner
         type(status_t) :: st
-        integer :: dot
+        integer :: dot, me
         s = ""
         associate (x => d%runs(r))
+            ! its number before those of the drawings in a text box
             w%n_shapes = w%n_shapes + 1
+            me = w%n_shapes
             if (x%kind == RUN_IMAGE) then
                 if (.not. allocated(x%image)) return
                 src = x%image
@@ -530,8 +532,8 @@ contains
                 call default_type(w, ext)
                 id = rel(w, "image", "media/image" // itoa(w%n_pictures) // "." // ext)
                 graphic = '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/' // &
-                    'picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="' // itoa(w%n_shapes) // '" name="Picture ' // &
-                    itoa(w%n_shapes) // '"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="' // id // &
+                    'picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="' // itoa(me) // '" name="Picture ' // &
+                    itoa(me) // '"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="' // id // &
                     '"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/>' // &
                     '<a:ext cx="' // i64(x%cx) // '" cy="' // i64(x%cy) // '"/></a:xfrm><a:prstGeom prst="rect">' // &
                     '<a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>'
@@ -546,17 +548,17 @@ contains
             end if
             if (x%floating) then
                 s = '<w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="' // &
-                    itoa(w%n_shapes) // '" behindDoc="' // trim(merge("1", "0", x%behind)) // '" locked="0" ' // &
+                    itoa(me) // '" behindDoc="' // trim(merge("1", "0", x%behind)) // '" locked="0" ' // &
                     'layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="' // &
                     trim(x%h_rel) // '"><wp:posOffset>' // i64(x%h_off) // '</wp:posOffset></wp:positionH>' // &
                     '<wp:positionV relativeFrom="' // trim(x%v_rel) // '"><wp:posOffset>' // i64(x%v_off) // &
                     '</wp:posOffset></wp:positionV><wp:extent cx="' // i64(x%cx) // '" cy="' // i64(x%cy) // '"/>' // &
-                    wrap_xml(x%wrap, x%wrap_side) // '<wp:docPr id="' // itoa(w%n_shapes) // '" name="Shape ' // &
-                    itoa(w%n_shapes) // '"/>' // graphic // '</wp:anchor></w:drawing>'
+                    wrap_xml(x%wrap, x%wrap_side) // '<wp:docPr id="' // itoa(me) // '" name="Shape ' // &
+                    itoa(me) // '"/>' // graphic // '</wp:anchor></w:drawing>'
             else
                 s = '<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="' // i64(x%cx) // &
-                    '" cy="' // i64(x%cy) // '"/><wp:docPr id="' // itoa(w%n_shapes) // '" name="Shape ' // &
-                    itoa(w%n_shapes) // '"/>' // graphic // '</wp:inline></w:drawing>'
+                    '" cy="' // i64(x%cy) // '"/><wp:docPr id="' // itoa(me) // '" name="Shape ' // &
+                    itoa(me) // '"/>' // graphic // '</wp:inline></w:drawing>'
             end if
         end associate
     end function drawing
