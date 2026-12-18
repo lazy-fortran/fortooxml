@@ -18,6 +18,10 @@ module ooxml_xlsx
     private
     public :: xlsx_t, xlsx_open, xlsx_open_file, excel_format, excel_locale
 
+    ! printed row heights over the heights in the file: rows of a custom
+    ! height and rows of automatic height (Calibri 11 rows of 15 pt print
+    ! 15.23 and 14.52 pt high in Excel 2024's PDF export)
+    real, parameter :: CUSTOM_ROWS = 1.0155, AUTO_ROWS = 0.968
     ! the locale's decimal and thousands separators
     character(len=4), save :: dec_sep = ".", group_sep = ","
     integer, save :: dec_n = 1, group_n = 1
@@ -597,6 +601,11 @@ contains
             if (xml_has_attr(x, e, "defaultColWidth")) &
                 s%default_width = col_points(d, real(num(xml_attr(x, e, "defaultColWidth"))))
         end if
+        if (attr0(x, e, "customHeight") == "1") then
+            s%default_height = s%default_height * CUSTOM_ROWS
+        else
+            s%default_height = s%default_height * AUTO_ROWS
+        end if
         ! the used extent first, to size the arrays
         maxc = 1
         maxr = 1
@@ -637,7 +646,15 @@ contains
         do while (r > 0)
             row = int(num(xml_attr(x, r, "r")))
             if (row >= 1 .and. row <= maxr) then
-                if (xml_has_attr(x, r, "ht")) s%row_height(row) = real(num(xml_attr(x, r, "ht")))
+                if (xml_has_attr(x, r, "ht")) then
+                    s%row_height(row) = real(num(xml_attr(x, r, "ht")))
+                    ! printed: custom heights 1.55 % taller, automatic ones 3.2 % lower
+                    if (xml_attr(x, r, "customHeight") == "1" .or. xml_attr(x, r, "customHeight") == "true") then
+                        s%row_height(row) = s%row_height(row) * CUSTOM_ROWS
+                    else
+                        s%row_height(row) = s%row_height(row) * AUTO_ROWS
+                    end if
+                end if
                 s%row_hidden(row) = xml_attr(x, r, "hidden") == "1" .or. xml_attr(x, r, "hidden") == "true"
             end if
             rowstyle = 0
@@ -754,25 +771,20 @@ contains
         !! Widths and heights as Excel prints them. Columns count in the
         !! default font's digit width, which the screen rounds to whole pixels
         !! at 96 dpi and print to whole dots at 600 dpi, rounded up (Calibri 11: 7 px,
-        !! 5.25 pt on screen; 47 dots, 5.64 pt in print, 7.5 % wider). Rows
-        !! print 1.5 % taller (measured in Excel 2024's PDF export).
+        !! 5.25 pt on screen; 47 dots, 5.64 pt in print, 7.5 % wider); rows
+        !! were scaled as they were read.
         type(xlsx_t), intent(inout) :: d
         type(sheet_t), intent(inout) :: s
-        real, parameter :: ROWS = 1.0155
         real :: fx
         integer :: k
         fx = ceiling(d%digit_em * d%default_rp%size / 2.0 * 600.0 / 72.0) * 72.0 / 600.0 / (0.75 * d%digit)
         if (d%default_rp%size <= 0) fx = 1.0
         s%col_width = s%col_width * fx
         s%default_width = s%default_width * fx
-        s%row_height = s%row_height * ROWS
-        s%default_height = s%default_height * ROWS
         do k = 1, size(s%shapes)
             associate (sh => d%shapes(s%shapes(k)))
                 sh%x = nint(sh%x * fx, int64)
                 sh%cx = nint(sh%cx * fx, int64)
-                sh%y = nint(sh%y * ROWS, int64)
-                sh%cy = nint(sh%cy * ROWS, int64)
             end associate
         end do
     end subroutine print_scale

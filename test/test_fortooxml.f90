@@ -1211,13 +1211,13 @@ contains
                 "column widths in printed points")
             call check(size(s%merges, 2) == 1 .and. all(s%merges(:, 1) == [2, 1, 3, 2]), "a merged range")
             ! from B3 + 1 pt to D5: x 105 + 1 pt, y 2 rows of 15 pt; 95 pt wide (B, C less 1 pt),
-            ! 30 pt high on screen; printed 7.43 % wider and 1.55 % taller
+            ! 30 pt high on screen; printed 7.43 % wider, in automatic rows 3.2 % lower
             call check(size(s%shapes) == 1, "a drawing of one chart")
             if (size(s%shapes) == 1) then
                 associate (sh => d%shapes(s%shapes(1)))
                     call check(sh%kind == SHAPE_CHART .and. abs(sh%x - 106 * 12700 * 5.64 / 5.25) < 2 .and. &
-                        abs(sh%y - 30 * 12700 * 1.0155) < 2 .and. abs(sh%cx - 95 * 12700 * 5.64 / 5.25) < 2 .and. &
-                        abs(sh%cy - 30 * 12700 * 1.0155) < 2, "the chart's frame from its anchor cells, as printed")
+                        abs(sh%y - 30 * 12700 * 0.968) < 2 .and. abs(sh%cx - 95 * 12700 * 5.64 / 5.25) < 2 .and. &
+                        abs(sh%cy - 30 * 12700 * 0.968) < 2, "the chart's frame from its anchor cells, as printed")
                     call check(d%charts(sh%chart)%kind == CHART_PIE .and. sh%image == "xl/charts/chart1.xml", &
                         "the chart read, its part named")
                 end associate
