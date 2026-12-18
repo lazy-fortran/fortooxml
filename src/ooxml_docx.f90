@@ -1571,6 +1571,11 @@ contains
             c = d%parts(part)%xml%nodes(c)%next
         end do
         call flush()
+        ! a note's own mark that is empty
+        if (custom > 0) then
+            call add_run(d, RUN_TEXT, "", rp, part, r, link)
+            d%runs(d%n_runs)%note = custom
+        end if
     contains
         subroutine flush()
             type(rprops_t) :: srp
