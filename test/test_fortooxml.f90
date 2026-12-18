@@ -27,6 +27,7 @@ program test_fortooxml
     call check_lists()
     call check_edit()
     call check_editable()
+    call check_inner_edits()
     call check_written()
     call check_format()
     call check_track()
@@ -691,6 +692,115 @@ contains
         call check(st%ok() .and. doc_para_text(e, body(2)) == doc_para_text(d, k) .and. &
             doc_diff(d, e) == "", "the saved document reads as edited")
     end subroutine check_editable
+
+    subroutine check_inner_edits()
+        !! A word typed, made bold, split after and joined again in a table
+        !! cell, a note and a header whose paragraph starts with a picture;
+        !! the saved file reads back as edited.
+        use fortdoc, only: doc_add_table, BLOCK_TABLE, RUN_IMAGE
+        type(document_t) :: m
+        type(docx_t) :: w
+        class(editable_t), allocatable :: d
+        type(status_t) :: st
+        integer :: p, r, t, n, h
+        integer, allocatable :: blocks(:)
+        allocate (m%body(0), m%sections(1))
+        m%default_rp%size = 24
+        m%default_rp%font = "Calibri"
+        p = doc_add_para(m, pprops_t(), rprops_t())
+        r = doc_add_run(m, RUN_TEXT, "body", rprops_t())
+        n = doc_add_note(m, .false.)
+        r = doc_add_run(m, RUN_TEXT, "1", rprops_t(valign=1))
+        m%runs(r)%note = n
+        m%paras(p)%n_runs = 2
+        call doc_add_block(m, BLOCK_PARA, p, m%body)
+        call text_para(m, "note text", blocks)
+        m%notes(n)%blocks = blocks
+        t = doc_add_table(m)
+        m%tables(t)%grid = [2880]
+        deallocate (m%tables(t)%rows)
+        allocate (m%tables(t)%rows(1))
+        allocate (m%tables(t)%rows(1)%cells(1))
+        m%tables(t)%rows(1)%cells(1)%width = 2880
+        call text_para(m, "cell text", blocks)
+        call text_para(m, "more", blocks)
+        m%tables(t)%rows(1)%cells(1)%blocks = blocks
+        call doc_add_block(m, BLOCK_TABLE, t, m%body)
+        ! the header's paragraph: a picture, then its text
+        h = doc_add_para(m, pprops_t(), rprops_t())
+        r = doc_add_run(m, RUN_IMAGE, "", rprops_t())
+        m%runs(r)%image = "media/logo.png"
+        m%runs(r)%cx = 914400
+        m%runs(r)%cy = 457200
+        r = doc_add_run(m, RUN_TEXT, "Head text", rprops_t())
+        m%paras(h)%n_runs = 2
+        blocks = [integer ::]
+        call doc_add_block(m, BLOCK_PARA, h, blocks)
+        m%sections(1)%header_blocks = blocks
+        call docx_write(m, dir // "/inner.docx", st)
+        call docx_open_file(dir // "/inner.docx", w, st)
+        call check(st%ok(), "a document with a table, a note and a header")
+        allocate (d, source=w)
+        call edit_in(d, "cell text", "cell Zqx text")
+        call edit_in(d, "note text", "note Zqx text")
+        call edit_in(d, "Head text", "Head Zqx text")
+    end subroutine check_inner_edits
+
+    subroutine text_para(m, text, list)
+        !! A paragraph of `text` added to `list` ("more" adds to it, other
+        !! texts start it anew).
+        type(document_t), intent(inout) :: m
+        character(*), intent(in) :: text
+        integer, allocatable, intent(inout) :: list(:)
+        integer :: q, j
+        if (text /= "more") list = [integer ::]
+        q = doc_add_para(m, pprops_t(), rprops_t())
+        j = doc_add_run(m, RUN_TEXT, text, rprops_t())
+        m%paras(q)%n_runs = 1
+        call doc_add_block(m, BLOCK_PARA, q, list)
+    end subroutine text_para
+
+    subroutine edit_in(doc, text, expect)
+        !! "Zqx " typed after the first word of the paragraph with `text`,
+        !! made bold, the paragraph split after it and joined again, saved.
+        class(editable_t), intent(inout) :: doc
+        character(*), intent(in) :: text, expect
+        class(editable_t), allocatable :: back
+        type(docx_t) :: b
+        type(status_t) :: st
+        integer :: q, k, at
+        q = 0
+        do k = 1, doc%n_paras
+            if (doc_para_text(doc, k) == text) q = k
+        end do
+        at = index(text, " ")
+        call doc%insert(doc_place_at(doc, q, at), "Zqx ", st)
+        call doc%format(doc_place_at(doc, q, at), doc_place_at(doc, q, at + 4), PROP_BOLD, "on", st)
+        call doc%split(doc_place_at(doc, q, at + 4), st)
+        call check(st%ok() .and. doc_para_text(doc, q) == expect(:at + 4), "split in the " // text)
+        call doc%delete(doc_place_at(doc, q, at + 4), edit_place_t(next_para(doc, q, expect(at + 5:)), 0, 0), st)
+        call check(st%ok() .and. doc_para_text(doc, q) == expect, "typed, bold, split and joined in the " // &
+            text // ": " // doc_para_text(doc, q))
+        call doc%save(dir // "/inner_edited.docx", st)
+        call docx_open_file(dir // "/inner_edited.docx", b, st)
+        allocate (back, source=b)
+        call check(st%ok() .and. doc_diff(doc, back) == "", "the edit in the " // text // " saved: " // &
+            doc_diff(doc, back))
+    end subroutine edit_in
+
+    integer function next_para(doc, q, rest) result(nx)
+        !! The paragraph the split made: the one other than q with the
+        !! rest of the text.
+        class(editable_t), intent(in) :: doc
+        integer, intent(in) :: q
+        character(*), intent(in) :: rest
+        integer :: k
+        nx = 0
+        do k = 1, doc%n_paras
+            if (k /= q .and. doc_para_text(doc, k) == rest) nx = k
+        end do
+    end function next_para
+
 
     subroutine check_written()
         !! The sample written as a new Word document reads back as the same
