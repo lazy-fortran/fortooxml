@@ -214,46 +214,65 @@ contains
         do j = d%paras(p)%first_run, d%paras(p)%first_run + d%paras(p)%n_runs - 1
             call run(d, w, j, b)
         end do
-        ! a comment's range ends here unless the runs that follow go on in it
+        ! a comment's range ends here unless later runs go on in it (notes'
+        ! and comments' own runs, which come later, are in none)
         j = d%paras(p)%first_run + d%paras(p)%n_runs
         if (w%part == 0 .and. w%comment > 0) then
-            if (j > d%n_runs) then
-                call comment_turn(d, w, 0, b)
-            else if (d%runs(j)%comment /= w%comment) then
-                call comment_turn(d, w, 0, b)
-            end if
+            if (.not. any(d%runs(j:d%n_runs)%comment == w%comment)) call comment_turn(d, w, 0, b)
         end if
         call b%add('</w:p>')
     end subroutine paragraph
 
+    recursive subroutine point_comments(d, w, r, b)
+        !! The comments on no text that stand before run r.
+        class(document_t), intent(in) :: d
+        type(writer_t), intent(inout) :: w
+        integer, intent(in) :: r
+        type(builder_t), intent(inout) :: b
+        integer :: c
+        do c = 1, d%n_comments
+            if (d%comments(c)%run /= r) cycle
+            if (any(d%runs(1:d%n_runs)%comment == c)) cycle
+            call b%add('<w:commentRangeStart w:id="' // itoa(c) // '"/>')
+            call comment_end(d, w, c, b)
+        end do
+    end subroutine point_comments
+
     recursive subroutine comment_turn(d, w, c, b)
         !! Ends the open comment's range with its reference, and opens that
-        !! of comment c (0 none); the comment's text goes into its part.
+        !! of comment c (0 none).
         class(document_t), intent(in) :: d
         type(writer_t), intent(inout) :: w
         integer, intent(in) :: c
         type(builder_t), intent(inout) :: b
-        type(builder_t) :: inner
-        integer :: saved
         if (c == w%comment) return
-        if (w%comment > 0) then
-            call b%add('<w:commentRangeEnd w:id="' // itoa(w%comment) // '"/><w:r><w:commentReference w:id="' // &
-                itoa(w%comment) // '"/></w:r>')
-            saved = w%part
-            w%part = 4
-            if (allocated(d%comments(w%comment)%blocks)) call blocks(d, w, d%comments(w%comment)%blocks, inner)
-            w%part = saved
-            if (inner%n == 0) call inner%add('<w:p/>')
-            call w%comments%add('<w:comment w:id="' // itoa(w%comment) // '" w:author="' // &
-                xml_escape(trim(d%comments(w%comment)%author), attribute=.true.) // '">' // inner%str() // &
-                '</w:comment>')
-        end if
+        if (w%comment > 0) call comment_end(d, w, w%comment, b)
         w%comment = 0
         if (c > 0 .and. c <= d%n_comments) then
             w%comment = c
             call b%add('<w:commentRangeStart w:id="' // itoa(c) // '"/>')
         end if
     end subroutine comment_turn
+
+    recursive subroutine comment_end(d, w, c, b)
+        !! The end of comment c's range, its reference, and its text in the
+        !! comments' part.
+        class(document_t), intent(in) :: d
+        type(writer_t), intent(inout) :: w
+        integer, intent(in) :: c
+        type(builder_t), intent(inout) :: b
+        type(builder_t) :: inner
+        integer :: saved
+        call b%add('<w:commentRangeEnd w:id="' // itoa(c) // '"/><w:r><w:commentReference w:id="' // &
+            itoa(c) // '"/></w:r>')
+        saved = w%part
+        w%part = 4
+        if (allocated(d%comments(c)%blocks)) call blocks(d, w, d%comments(c)%blocks, inner)
+        w%part = saved
+        if (inner%n == 0) call inner%add('<w:p/>')
+        call w%comments%add('<w:comment w:id="' // itoa(c) // '" w:author="' // &
+            xml_escape(trim(d%comments(c)%author), attribute=.true.) // '">' // inner%str() // '</w:comment>')
+    end subroutine comment_end
 
     recursive subroutine run(d, w, r, b)
         class(document_t), intent(in) :: d
@@ -262,6 +281,7 @@ contains
         type(builder_t), intent(inout) :: b
         character(len=:), allocatable :: inner, rpr
         associate (x => d%runs(r))
+            if (w%part == 0) call point_comments(d, w, r, b)
             if (x%change == CHANGE_DELETE) return
             if (w%part == 0) call comment_turn(d, w, x%comment, b)
             rpr = '<w:rPr>' // run_props(x%rp, d%default_rp) // '</w:rPr>'

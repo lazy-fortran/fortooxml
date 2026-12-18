@@ -716,14 +716,15 @@ contains
 
     subroutine check_formatting_written()
         !! Character, paragraph and cell formatting, links to an address and
-        !! to a bookmark (also in a header), a comment over two paragraphs and
+        !! to a bookmark (also in a header), a comment over two paragraphs, one
+        !! on no text, and
         !! a first-page header written and read back the same.
         use fortdoc, only: doc_add_table, BLOCK_TABLE, TAB_RIGHT, EDGE_BOTTOM, border_t, BORDER_SINGLE, &
             CELL_CENTER, comment_t
         type(document_t) :: m
         type(docx_t) :: e
         type(status_t) :: st
-        integer :: p, q, r, t, h
+        integer :: p, q, q2, r, t, h
         integer, allocatable :: blocks(:)
         allocate (m%body(0), m%sections(1))
         m%default_rp%size = 24
@@ -748,6 +749,7 @@ contains
         r = doc_add_run(m, RUN_TEXT, "noted", rprops_t())
         m%runs(r)%comment = 1
         r = doc_add_run(m, RUN_TEXT, " after", rprops_t())
+        q2 = r
         m%paras(q)%n_runs = 2
         call doc_add_block(m, BLOCK_PARA, q, m%body)
         t = doc_add_table(m)
@@ -773,8 +775,8 @@ contains
         call doc_add_block(m, BLOCK_PARA, h, blocks)
         m%sections(1)%first_header_blocks = blocks
         m%sections(1)%title_page = .true.
-        allocate (m%comments(1))
-        m%n_comments = 1
+        allocate (m%comments(2))
+        m%n_comments = 2
         m%comments(1) = comment_t(id=1, author="A. Reviewer")
         h = doc_add_para(m, pprops_t(), rprops_t())
         r = doc_add_run(m, RUN_TEXT, "why?", rprops_t())
@@ -782,6 +784,14 @@ contains
         blocks = [integer ::]
         call doc_add_block(m, BLOCK_PARA, h, blocks)
         m%comments(1)%blocks = blocks
+        ! a comment on no text, before " after"
+        m%comments(2) = comment_t(id=2, author="B. Reader", run=q2)
+        h = doc_add_para(m, pprops_t(), rprops_t())
+        r = doc_add_run(m, RUN_TEXT, "here", rprops_t())
+        m%paras(h)%n_runs = 1
+        blocks = [integer ::]
+        call doc_add_block(m, BLOCK_PARA, h, blocks)
+        m%comments(2)%blocks = blocks
         call docx_write(m, dir // "/formatting.docx", st)
         call docx_open_file(dir // "/formatting.docx", e, st)
         call check(st%ok() .and. doc_diff(m, e) == "", "formatting, links, a comment and a first-page header " // &
