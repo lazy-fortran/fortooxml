@@ -2381,7 +2381,7 @@ contains
             call move_alloc(grown, d%comments)
         end if
         d%n_comments = d%n_comments + 1
-        d%comments(d%n_comments) = comment_t(id=id)
+        d%comments(d%n_comments) = comment_t(id=id, run=d%n_runs + 1)
         allocate (d%comments(d%n_comments)%blocks(0))
     end subroutine add_comment
 
