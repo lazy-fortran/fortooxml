@@ -218,7 +218,14 @@ contains
                         if (find(x, s, "yVal") > 0) call numbers(find(x, s, "yVal"), ser%values)
                         if (find(x, s, "xVal") > 0) then
                             call numbers(find(x, s, "xVal"), ser%x)
-                            if (size(c%categories) == 0) call labels(find(x, s, "xVal"), cats)
+                            if (size(c%categories) == 0) then
+                                call labels(find(x, s, "xVal"), cats)
+                                c%categories = cats
+                                e = find(x, s, "xVal")
+                                c%numeric_categories = find(x, e, "numRef") > 0 .or. find(x, e, "numLit") > 0
+                                cat_cache_format = xml_content(x, find(x, find(x, find(x, e, "numRef"), "numCache"), &
+                                    "formatCode"))
+                            end if
                         end if
                         if (find(x, s, "cat") > 0 .and. size(c%categories) == 0) then
                             call labels(find(x, s, "cat"), cats)

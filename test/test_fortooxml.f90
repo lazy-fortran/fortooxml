@@ -1248,6 +1248,14 @@ contains
             "series indices, text categories")
         call check(.not. c%val_axis%auto_max .and. c%val_axis%max == 10d0 .and. c%val_axis%gridlines .and. &
             .not. c%cat_axis%gridlines, "the value axis's maximum and gridlines")
+        call chart_read('<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart>' // &
+            '<c:plotArea><c:scatterChart><c:ser><c:xVal><c:numRef><c:numCache><c:formatCode>dd.mm.yyyy' // &
+            '</c:formatCode><c:ptCount val="2"/><c:pt idx="0"><c:v>45000</c:v></c:pt><c:pt idx="1"><c:v>45001' // &
+            '</c:v></c:pt></c:numCache></c:numRef></c:xVal><c:yVal><c:numLit><c:ptCount val="2"/><c:pt idx="0">' // &
+            '<c:v>1</c:v></c:pt></c:numLit></c:yVal></c:ser></c:scatterChart></c:plotArea></c:chart></c:chartSpace>', &
+            theme, c, st)
+        call check(c%kind == CHART_SCATTER .and. size(c%categories) == 2 .and. c%numeric_categories .and. &
+            c%series(1)%x(2) == 45001d0 .and. c%cat_axis%num_fmt == "dd.mm.yyyy", "a scatter chart's x values and format")
         call chart_read(PIE_CHART(), theme, c, st)
         call check(c%kind == CHART_PIE .and. c%title == "Share" .and. c%vary_colors, "a pie titled by its series")
     end subroutine check_chart
