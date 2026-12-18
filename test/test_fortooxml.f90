@@ -672,8 +672,9 @@ contains
             "spacing set, the indent kept")
         call d%para_style(k, "heading 1", st)
         call check(st%ok() .and. d%paras(k)%level == 0, "a paragraph style by the name Word shows")
-        call d%para_style(k, "No such style", st)
-        call check(.not. st%ok(), "an unknown style is refused")
+        call d%para_style(k, "Heading 4", st)
+        call d%part_text(1, name, text)
+        call check(st%ok() .and. index(text, 'w:val="Heading4"') > 0, "a built-in style not defined yet by its id")
         call d%part_text(1, name, text)
         call check(d%part_count() >= 1 .and. name == "word/document.xml" .and. index(text, ">Now<") > 0, &
             "the parts for undo")
