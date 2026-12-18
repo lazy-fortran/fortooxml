@@ -826,15 +826,15 @@ contains
 
     subroutine check_formatting_written()
         !! Character, paragraph and cell formatting, links to an address and
-        !! to a bookmark (also in a header), a comment over two paragraphs, one
-        !! on no text, and
-        !! a first-page header written and read back the same.
+        !! to a bookmark (also in a header), a white highlight, a comment over
+        !! two paragraphs, one inside it, one on no text and one at the end of
+        !! a paragraph, and a first-page header written and read back the same.
         use fortdoc, only: doc_add_table, BLOCK_TABLE, TAB_RIGHT, EDGE_BOTTOM, border_t, BORDER_SINGLE, &
             CELL_CENTER, comment_t
         type(document_t) :: m
         type(docx_t) :: e
         type(status_t) :: st
-        integer :: p, q, q2, r, t, h
+        integer :: p, q, q2, r, t, h, web
         integer, allocatable :: blocks(:)
         allocate (m%body(0), m%sections(1))
         m%default_rp%size = 24
@@ -848,7 +848,8 @@ contains
         m%paras(p)%pp%border(EDGE_BOTTOM) = border_t(style=BORDER_SINGLE, size=8, color=255)
         r = doc_add_run(m, RUN_TEXT, "Gesperrt " // char(228) // char(184) // char(173), &
             rprops_t(spacing=20, scale=90, kern=16, lang="de-AT", font_ea="SimSun", font_cs="Arial"))
-        r = doc_add_run(m, RUN_TEXT, "web", rprops_t())
+        r = doc_add_run(m, RUN_TEXT, "web", rprops_t(highlight=int(z'FFFFFF')))
+        web = r
         m%runs(r)%link = "https://example.org/a?b=1&c=2"
         r = doc_add_run(m, RUN_TEXT, "mark", rprops_t())
         m%runs(r)%link = "#_Toc1"
@@ -885,8 +886,8 @@ contains
         call doc_add_block(m, BLOCK_PARA, h, blocks)
         m%sections(1)%first_header_blocks = blocks
         m%sections(1)%title_page = .true.
-        allocate (m%comments(2))
-        m%n_comments = 2
+        allocate (m%comments(4))
+        m%n_comments = 4
         m%comments(1) = comment_t(id=1, author="A. Reviewer")
         h = doc_add_para(m, pprops_t(), rprops_t())
         r = doc_add_run(m, RUN_TEXT, "why?", rprops_t())
@@ -895,17 +896,23 @@ contains
         call doc_add_block(m, BLOCK_PARA, h, blocks)
         m%comments(1)%blocks = blocks
         ! a comment on no text, before " after"
-        m%comments(2) = comment_t(id=2, author="B. Reader", run=q2)
+        m%comments(4) = comment_t(id=4, author="B. Reader", run=q2)
         h = doc_add_para(m, pprops_t(), rprops_t())
         r = doc_add_run(m, RUN_TEXT, "here", rprops_t())
         m%paras(h)%n_runs = 1
         blocks = [integer ::]
         call doc_add_block(m, BLOCK_PARA, h, blocks)
-        m%comments(2)%blocks = blocks
+        m%comments(4)%blocks = blocks
+        ! one on "mark" inside comment 1, and one at the end of the first
+        ! paragraph
+        m%comments(2) = comment_t(id=2, author="C", run=web + 1, last=web + 1, blocks=blocks)
+        m%comments(3) = comment_t(id=3, author="D", run=q2 - 1, para=p, blocks=blocks)
         call docx_write(m, dir // "/formatting.docx", st)
         call docx_open_file(dir // "/formatting.docx", e, st)
-        call check(st%ok() .and. doc_diff(m, e) == "", "formatting, links, a comment and a first-page header " // &
+        call check(st%ok() .and. doc_diff(m, e) == "", "formatting, links, comments and a first-page header " // &
             "written and read back: " // doc_diff(m, e))
+        if (e%n_comments == 4) call check(e%comments(3)%para == 1 .and. e%comments(3)%last < e%comments(3)%run, &
+            "a comment on no text at the end of a paragraph")
     end subroutine check_formatting_written
 
     subroutine check_levels_written()
