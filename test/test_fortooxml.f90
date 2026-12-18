@@ -1145,6 +1145,11 @@ contains
         call check(excel_format(3.14159d0, "0.00", .false.) == "3.14" .and. &
             excel_format(1234567d0, "#,##0", .false.) == "1,234,567" .and. &
             excel_format(0.256d0, "0%", .false.) == "26%", "decimals, thousands, percent")
+        call excel_locale(",", ".")
+        call check(excel_format(1234.5d0, "#,##0.00", .false.) == "1.234,50" .and. &
+            excel_format(0.5d0, "General", .false.) == "0,5" .and. &
+            excel_format(1234.5d0, '#,##0.00 "a.b"', .false.) == "1.234,50 a.b", "a German locale's separators")
+        call excel_locale(".", ",")
         call check(excel_format(45000d0, "dd.mm.yyyy", .false.) == "15.03.2023" .and. &
             excel_format(45000.75d0, "hh:mm", .false.) == "18:00", "dates and times")
         call check(excel_format(-5d0, "#,##0;(#,##0)", .false.) == "(5)" .and. &
@@ -1199,16 +1204,20 @@ contains
             call check(s%cells(1)%kind == CELL_STRING .and. s%cells(1)%text == "Total", "a shared string")
             call check(s%cells(2)%kind == CELL_NUMBER .and. s%cells(2)%text == "1,234.50" .and. &
                 d%cell_styles(s%cells(2)%style)%font%bold == 1, "a bold number with thousands and two decimals")
-            ! a width of 20 with a 7 px digit: 140 px, 105 pt; the default 64 px
-            call check(abs(s%col_width(1) - 105.0) < 1.0e-3 .and. abs(s%default_width - 48.0) < 1.0e-3, &
-                "column widths in points")
+            ! a width of 20 with a 7 px digit: 140 px, 105 pt on screen; the
+            ! default 64 px, 48 pt; printed with 47-dot digits at 600 dpi
+            ! (5.64 pt for 5.25), so 112.8 pt and 51.57 pt
+            call check(abs(s%col_width(1) - 112.8) < 1.0e-3 .and. abs(s%default_width - 51.5657) < 1.0e-3, &
+                "column widths in printed points")
             call check(size(s%merges, 2) == 1 .and. all(s%merges(:, 1) == [2, 1, 3, 2]), "a merged range")
-            ! from B3 + 1 pt to D5: x 105 + 1 pt, y 2 rows of 15 pt; 105 pt wide (B, C), 30 pt high
+            ! from B3 + 1 pt to D5: x 105 + 1 pt, y 2 rows of 15 pt; 95 pt wide (B, C less 1 pt),
+            ! 30 pt high on screen; printed 7.43 % wider and 1.55 % taller
             call check(size(s%shapes) == 1, "a drawing of one chart")
             if (size(s%shapes) == 1) then
                 associate (sh => d%shapes(s%shapes(1)))
-                    call check(sh%kind == SHAPE_CHART .and. sh%x == 106 * 12700 .and. sh%y == 30 * 12700 .and. &
-                        sh%cx == 95 * 12700 .and. sh%cy == 30 * 12700, "the chart's frame from its anchor cells")
+                    call check(sh%kind == SHAPE_CHART .and. abs(sh%x - 106 * 12700 * 5.64 / 5.25) < 2 .and. &
+                        abs(sh%y - 30 * 12700 * 1.0155) < 2 .and. abs(sh%cx - 95 * 12700 * 5.64 / 5.25) < 2 .and. &
+                        abs(sh%cy - 30 * 12700 * 1.0155) < 2, "the chart's frame from its anchor cells, as printed")
                     call check(d%charts(sh%chart)%kind == CHART_PIE .and. sh%image == "xl/charts/chart1.xml", &
                         "the chart read, its part named")
                 end associate

@@ -16,7 +16,11 @@ module ooxml_xlsx
     use ooxml_chart, only: chart_read
     implicit none
     private
-    public :: xlsx_t, xlsx_open, xlsx_open_file, excel_format
+    public :: xlsx_t, xlsx_open, xlsx_open_file, excel_format, excel_locale
+
+    ! the locale's decimal and thousands separators
+    character(len=4), save :: dec_sep = ".", group_sep = ","
+    integer, save :: dec_n = 1, group_n = 1
 
     character(*), parameter :: REL_SHEET = &
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
@@ -37,6 +41,8 @@ module ooxml_xlsx
         character(len=64), allocatable :: fmt_codes(:)
         ! the maximum digit width of the default font in pixels at 96 dpi
         real :: digit = 7.0
+        ! the advance of the default font's digits in em
+        real :: digit_em = 1038.0 / 2048.0
         logical :: date1904 = .false.
     contains
         procedure :: image => xlsx_image
@@ -362,6 +368,7 @@ contains
         if (size(fonts) > 0) then
             d%default_rp = fonts(1)
             d%digit = digit_width(trim(fonts(1)%font), fonts(1)%size)
+            d%digit_em = digit_em(trim(fonts(1)%font))
         end if
         c = first(x, first(x, x%root, "fills"), "fill")
         do while (c > 0)
@@ -481,6 +488,18 @@ contains
             if (b%color < 0) b%color = 0
         end function edge
     end subroutine read_styles
+
+    real function digit_em(family) result(em)
+        !! The advance of a font's digits in em (Calibri's 1038 of 2048 units,
+        !! Arial's 1139).
+        character(*), intent(in) :: family
+        select case (family)
+        case ("Arial", "Helvetica", "Liberation Sans")
+            em = 1139.0 / 2048.0
+        case default
+            em = 1038.0 / 2048.0
+        end select
+    end function digit_em
 
     real function digit_width(family, half_points) result(px)
         !! The maximum digit width in pixels at 96 dpi of the workbook's
@@ -724,11 +743,39 @@ contains
         allocate (s%shapes(0))
         e = first(x, x%root, "drawing")
         if (e > 0) call read_drawing(d, name, xml_attr(x, e, "r:id"), s)
+        call print_scale(d, s)
         allocate (grown(size(d%sheets) + 1))
         grown(1:size(d%sheets)) = d%sheets
         grown(size(grown)) = s
         call move_alloc(grown, d%sheets)
     end subroutine read_sheet
+
+    subroutine print_scale(d, s)
+        !! Widths and heights as Excel prints them. Columns count in the
+        !! default font's digit width, which the screen rounds to whole pixels
+        !! at 96 dpi and print to whole dots at 600 dpi, rounded up (Calibri 11: 7 px,
+        !! 5.25 pt on screen; 47 dots, 5.64 pt in print, 7.5 % wider). Rows
+        !! print 1.5 % taller (measured in Excel 2024's PDF export).
+        type(xlsx_t), intent(inout) :: d
+        type(sheet_t), intent(inout) :: s
+        real, parameter :: ROWS = 1.0155
+        real :: fx
+        integer :: k
+        fx = ceiling(d%digit_em * d%default_rp%size / 2.0 * 600.0 / 72.0) * 72.0 / 600.0 / (0.75 * d%digit)
+        if (d%default_rp%size <= 0) fx = 1.0
+        s%col_width = s%col_width * fx
+        s%default_width = s%default_width * fx
+        s%row_height = s%row_height * ROWS
+        s%default_height = s%default_height * ROWS
+        do k = 1, size(s%shapes)
+            associate (sh => d%shapes(s%shapes(k)))
+                sh%x = nint(sh%x * fx, int64)
+                sh%cx = nint(sh%cx * fx, int64)
+                sh%y = nint(sh%y * ROWS, int64)
+                sh%cy = nint(sh%cy * ROWS, int64)
+            end associate
+        end do
+    end subroutine print_scale
 
     subroutine read_drawing(d, sheet_part, id, s)
         !! The charts and pictures of a sheet's drawing part, their frames
@@ -1029,7 +1076,7 @@ contains
         real(dp) :: x
         code = strip(code0)
         if (code == "General" .or. code == "" .or. code == "@") then
-            s = general(v)
+            s = localized(general(v))
             return
         end if
         if (is_date(code)) then
@@ -1068,12 +1115,40 @@ contains
         x = v
         if (pct) x = x * 100
         if (index(code(k:j - 1), "E") > 0) then
-            s = pre // scientific(x, decimals) // post
+            s = pre // localized(scientific(x, decimals)) // post
             return
         end if
-        s = pre // fixed(x, decimals, thousands) // post
+        s = pre // localized(fixed(x, decimals, thousands)) // post
         if (pct .and. index(post, "%") == 0) s = s // "%"
     end function section
+
+    subroutine excel_locale(decimal, group)
+        !! The decimal and thousands separators numbers are shown with, as
+        !! Excel takes them from the system's locale ("." and "," by default).
+        character(*), intent(in) :: decimal, group
+        dec_sep = decimal
+        group_sep = group
+        dec_n = min(4, len(decimal))
+        group_n = min(4, len(group))
+    end subroutine excel_locale
+
+    function localized(n) result(t)
+        !! A number written with "." and "," in the locale's separators.
+        character(*), intent(in) :: n
+        character(len=:), allocatable :: t
+        integer :: k
+        t = ""
+        do k = 1, len(n)
+            select case (n(k:k))
+            case (".")
+                t = t // dec_sep(1:dec_n)
+            case (",")
+                t = t // group_sep(1:group_n)
+            case default
+                t = t // n(k:k)
+            end select
+        end do
+    end function localized
 
     function strip(code) result(c)
         !! A section without colours and conditions ([Red], [<100]).
