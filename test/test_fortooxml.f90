@@ -1105,7 +1105,15 @@ contains
             '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></p:spPr><p:txBody><a:bodyPr anchor="ctr"/>' // &
             '<a:p><a:pPr marL="342900" indent="-342900"><a:buChar char="' // achar(226) // achar(128) // &
             achar(162) // '"/></a:pPr><a:r><a:rPr sz="2400" b="1"/><a:t>Hello</a:t></a:r></a:p></p:txBody>' // &
-            '</p:sp></p:spTree></p:cSld></p:sld>'))
+            '</p:sp><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="3" name="Chart"/><p:cNvGraphicFramePr/>' // &
+            '<p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="3657600"/><a:ext cx="4572000" cy="2743200"/>' // &
+            '</p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">' // &
+            '<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/>' // &
+            '</a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>'))
+        call zip_add(z, "ppt/slides/_rels/slide1.xml.rels", str_to_bytes('<Relationships xmlns="http://schemas.' // &
+            'openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' // RELS // 'chart" ' // &
+            'Target="../charts/chart1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/charts/chart1.xml", str_to_bytes(PIE_CHART()))
         call zip_finish(z, bytes)
         call pptx_open(bytes, d, st)
         call check(st%ok(), "a presentation opens")
@@ -1113,8 +1121,12 @@ contains
         call check(size(d%slides) == 1 .and. d%slide_w == 9144000 .and. d%slide_h == 6858000, &
             "one slide of 10 by 7.5 inches")
         if (size(d%slides) /= 1) return
-        call check(size(d%slides(1)%shapes) == 1, "one shape")
-        if (size(d%slides(1)%shapes) /= 1) return
+        call check(size(d%slides(1)%shapes) == 2, "a shape and a chart")
+        if (size(d%slides(1)%shapes) /= 2) return
+        sh = d%slides(1)%shapes(2)
+        call check(d%shapes(sh)%kind == SHAPE_CHART .and. d%shapes(sh)%y == 3657600 .and. &
+            d%shapes(sh)%image == "ppt/charts/chart1.xml" .and. d%charts(d%shapes(sh)%chart)%kind == CHART_PIE, &
+            "a chart's frame, part and type")
         sh = d%slides(1)%shapes(1)
         call check(d%shapes(sh)%kind == SHAPE_RECT .and. d%shapes(sh)%x == 914400 .and. &
             d%shapes(sh)%cx == 1828800 .and. d%shapes(sh)%fill == int(z'FF0000') .and. d%shapes(sh)%anchor == 1, &

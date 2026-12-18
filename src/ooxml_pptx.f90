@@ -15,6 +15,7 @@ module ooxml_pptx
     use ooxml_package, only: package_t, package_open, package_part, package_rels, package_main, rel_t
     use fortdoc
     use ooxml_docx, only: bullet, symbol_unicode
+    use ooxml_chart, only: chart_read
     implicit none
     private
     public :: pptx_t, pptx_open, pptx_open_file
@@ -698,6 +699,9 @@ contains
                         sh = shape(d, k, c, layout, master, defaults, tf)
                         if (sh > 0) list = [list, sh]
                     end if
+                case ("graphicFrame")
+                    sh = chart_frame(d, k, c, tf)
+                    if (sh > 0) list = [list, sh]
                 case ("grpSp")
                     x = path(d, k, c, [character(8) :: "grpSpPr", "xfrm"])
                     g = tf
@@ -720,6 +724,43 @@ contains
             c = d%parts(k)%xml%nodes(c)%next
         end do
     end subroutine shapes_of
+
+    integer function chart_frame(d, k, gf, tf) result(sh)
+        !! A graphic frame holding a chart: a shape of SHAPE_CHART naming the
+        !! chart's part, with the chart read into the document; 0 for other
+        !! frames.
+        type(pptx_t), intent(inout) :: d
+        integer, intent(in) :: k, gf
+        real(8), intent(in) :: tf(4)
+        type(shape_t) :: s
+        type(chart_t) :: chart
+        type(chart_t), allocatable :: grown(:)
+        type(status_t) :: st
+        character(len=:), allocatable :: text
+        integer :: x, c
+        sh = 0
+        c = path(d, k, gf, [character(12) :: "graphic", "graphicData", "chart"])
+        x = xfrm(d, k, gf)
+        if (c == 0 .or. x == 0) return
+        s%kind = SHAPE_CHART
+        s%x = nint(tf(1) + tf(3) * num(at(d, k, child(d, k, x, "off"), "x")), int64)
+        s%y = nint(tf(2) + tf(4) * num(at(d, k, child(d, k, x, "off"), "y")), int64)
+        s%cx = nint(tf(3) * num(at(d, k, child(d, k, x, "ext"), "cx")), int64)
+        s%cy = nint(tf(4) * num(at(d, k, child(d, k, x, "ext"), "cy")), int64)
+        s%image = target(d, k, at(d, k, c, "r:id"))
+        if (len(s%image) == 0) return
+        call package_part(d%pkg, s%image, text, st)
+        if (.not. st%ok()) return
+        call chart_read(text, d%theme_colors, chart, st)
+        if (.not. st%ok()) return
+        if (.not. allocated(d%charts)) allocate (d%charts(0))
+        allocate (grown(size(d%charts) + 1))
+        grown(1:size(d%charts)) = d%charts
+        grown(size(grown)) = chart
+        call move_alloc(grown, d%charts)
+        s%chart = size(d%charts)
+        sh = doc_add_shape(d, s)
+    end function chart_frame
 
     integer function placeholder(d, k, sp) result(ph)
         !! The p:ph element of a shape, 0 for none.
