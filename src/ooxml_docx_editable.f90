@@ -89,7 +89,8 @@ contains
     end subroutine docx_e_format
 
     module subroutine docx_e_para_style(d, para, style, st)
-        !! The style is found by its name as Word shows it or by its id.
+        !! The style is found by its name as Word shows it or by its id, or
+        !! taken as a built-in style the document does not define yet.
         class(docx_t), intent(inout) :: d
         integer, intent(in) :: para
         character(*), intent(in) :: style
@@ -106,8 +107,20 @@ contains
                 return
             end if
         end do
-        st = status_fail(STD_ERR_ARGUMENT, "no paragraph style " // style)
+        ! a built-in style the document does not define yet: Word's id is
+        ! its name without spaces ("Heading 1" is Heading1)
+        call docx_para_style(d, para, without_spaces(style), st)
     end subroutine docx_e_para_style
+
+    function without_spaces(s) result(t)
+        character(*), intent(in) :: s
+        character(len=:), allocatable :: t
+        integer :: k
+        t = ""
+        do k = 1, len(s)
+            if (s(k:k) /= " ") t = t // s(k:k)
+        end do
+    end function without_spaces
 
     module subroutine docx_e_para_prop(d, para, prop, value, st)
         !! Indents and spacing are written whole (w:ind, w:spacing) from the
