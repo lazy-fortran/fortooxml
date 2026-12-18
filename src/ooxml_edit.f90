@@ -1716,8 +1716,8 @@ contains
     ! --- places ----------------------------------------------------------------
 
     integer function docx_place_index(d, at) result(k)
-        !! The place as a byte index in its paragraph's text (a tab, break or
-        !! picture counting one), which edits inside the paragraph keep.
+        !! The place as a byte index in its paragraph's text as
+        !! doc_para_text gives it, which edits inside the paragraph keep.
         type(docx_t), intent(in) :: d
         type(edit_place_t), intent(in) :: at
         k = doc_place_index(d, at)
