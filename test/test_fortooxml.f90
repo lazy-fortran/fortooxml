@@ -718,30 +718,31 @@ contains
         type(docx_t) :: e
         type(status_t) :: st
         integer :: p, r, n, k
-        character(len=4), parameter :: MARKS(2) = [character(len=4) :: "i", "*"]
+        character(len=4), parameter :: MARKS(3) = [character(len=4) :: "i", "*", ""]
         allocate (m%body(0), m%sections(1))
         m%default_rp%size = 24
         m%default_rp%font = "Calibri"
         m%footnote_format = "lowerRoman"
         p = doc_add_para(m, pprops_t(), rprops_t())
         r = doc_add_run(m, RUN_TEXT, "text", rprops_t())
-        do k = 1, 2
+        do k = 1, 3
             n = doc_add_note(m, .false.)
             r = doc_add_run(m, RUN_TEXT, trim(MARKS(k)), rprops_t(valign=1))
             m%runs(r)%note = n
         end do
-        m%paras(p)%n_runs = 3
+        m%paras(p)%n_runs = 4
         call doc_add_block(m, BLOCK_PARA, p, m%body)
         call docx_write(m, dir // "/notes.docx", st)
         call docx_open_file(dir // "/notes.docx", e, st)
+        call check(st%ok() .and. count(e%runs(1:e%n_runs)%note > 0) == 3, "every note keeps its citation run")
         call check(st%ok() .and. doc_diff(m, e) == "" .and. e%footnote_format == "lowerRoman", &
-            "Roman footnote numbers and a note's own mark: " // doc_diff(m, e))
+            "Roman footnote numbers and notes' own marks, one empty: " // doc_diff(m, e))
         ! a picture whose bytes the model cannot give keeps its place
         r = doc_add_run(m, RUN_IMAGE, "", rprops_t())
         m%runs(r)%image = "Pictures/missing.png"
         m%runs(r)%cx = 914400
         m%runs(r)%cy = 914400
-        m%paras(p)%n_runs = 4
+        m%paras(p)%n_runs = 5
         call docx_write(m, dir // "/missing.docx", st)
         call docx_open_file(dir // "/missing.docx", e, st)
         call check(st%ok() .and. doc_diff(m, e) == "", "a missing picture keeps its frame")
