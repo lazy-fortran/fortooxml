@@ -138,7 +138,7 @@ contains
             end if
         end if
         ln = child(d, k, spr, "ln")
-        if (allocated(spec%line) .or. spec%line_w /= SHAPE_UNSET) then
+        if (allocated(spec%line) .or. spec%line_w /= SHAPE_UNSET .or. allocated(spec%dash)) then
             if (ln > 0) then
                 p = [p, sh_patch(d%parts(k)%xml%nodes(ln)%open_lo, d%parts(k)%xml%nodes(ln)%close_hi, &
                     sh_ln_changed(d, k, ln, spec))]
@@ -146,7 +146,7 @@ contains
                 ! after the fill and geometry: at the end of the properties
                 ! unless effects follow
                 p = [p, sh_patch(sh_ln_place(d, k, spr), sh_ln_place(d, k, spr) - 1, &
-                    sh_ln(spec%line, spec%line_w, ""))]
+                    sh_ln(spec%line, spec%line_w, sh_dash(spec%dash)))]
             end if
         end if
         if (allocated(spec%name)) then
@@ -820,7 +820,7 @@ contains
     end function sh_horizontal
 
     function sh_dash(dash) result(x)
-        !! A preset dash for an outline, "" for none asked.
+        !! A preset dash for an outline ("solid" for none), "" for none asked.
         character(len=:), allocatable, intent(in) :: dash
         character(len=:), allocatable :: x
         x = ""
@@ -982,21 +982,24 @@ contains
     end function sh_ln_place
 
     function sh_ln_changed(d, k, ln, spec) result(x)
-        !! An a:ln with the width and colour asked for, its other children
-        !! (dashes, joins, arrowheads) kept.
+        !! An a:ln with the width, colour and dash asked for, its other
+        !! children (joins, arrowheads) kept.
         class(pptx_t), intent(in) :: d
         integer, intent(in) :: k, ln
         type(shape_spec_t), intent(in) :: spec
-        character(len=:), allocatable :: x, rest, colour
+        character(len=:), allocatable :: x, rest, colour, dash
         integer :: c
         integer(int64) :: w
         rest = ""
         colour = ""
+        dash = ""
         c = d%parts(k)%xml%nodes(ln)%first
         do while (c > 0)
             if (d%parts(k)%xml%nodes(c)%kind == XML_ELEMENT) then
                 if (any(xml_local(d%parts(k)%xml, c) == FILLS)) then
                     colour = d%parts(k)%xml%text(d%parts(k)%xml%nodes(c)%open_lo:d%parts(k)%xml%nodes(c)%close_hi)
+                else if (xml_local(d%parts(k)%xml, c) == "prstDash" .or. xml_local(d%parts(k)%xml, c) == "custDash") then
+                    dash = d%parts(k)%xml%text(d%parts(k)%xml%nodes(c)%open_lo:d%parts(k)%xml%nodes(c)%close_hi)
                 else
                     rest = rest // d%parts(k)%xml%text(d%parts(k)%xml%nodes(c)%open_lo:d%parts(k)%xml%nodes(c)%close_hi)
                 end if
@@ -1006,9 +1009,11 @@ contains
         w = spec%line_w
         if (w == SHAPE_UNSET .and. len(at(d, k, ln, "w")) > 0) w = nint(num(at(d, k, ln, "w")), int64)
         if (allocated(spec%line)) colour = sh_fill(spec%line)
+        if (allocated(spec%dash)) dash = sh_dash(spec%dash)
         x = "<a:ln"
         if (w /= SHAPE_UNSET) x = x // ' w="' // itoa(int(w)) // '"'
-        x = x // ">" // colour // rest // "</a:ln>"
+        ! the schema's order: fill, dash, then joins and ends
+        x = x // ">" // colour // dash // rest // "</a:ln>"
     end function sh_ln_changed
 
     function sh_name_patch(d, k, c, name) result(p)
