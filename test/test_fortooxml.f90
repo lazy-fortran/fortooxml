@@ -2238,10 +2238,13 @@ contains
         call pptx_open(bytes, d, st)
         call check(st%ok(), "an empty slide opens")
         if (.not. st%ok()) return
-        spec = shape_spec_t(x=IN, y=IN, cx=2 * IN, cy=IN, fill="4472C4")
+        spec = shape_spec_t(x=IN, y=IN, cx=2 * IN, cy=IN, fill="4472C4", text_size=12.0)
         spec%text = "Start"
         call d%shape_add(1, spec, a, st)
         call check(st%ok() .and. a == 2, "a box added as shape 2")
+        j = shape_by_id(d, a)
+        if (j > 0) call check(d%runs(d%paras(d%blocks(d%shapes(j)%blocks(1))%index)%first_run)%rp%size == 24, &
+            "its text at the size asked for")
         spec = shape_spec_t(x=5 * IN, y=IN, cx=2 * IN, cy=IN, fill="4472C4")
         spec%geometry = "ellipse"
         call d%shape_add(1, spec, b, st)
