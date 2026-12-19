@@ -1912,12 +1912,19 @@ contains
             '<p:ph type="dt" idx="2"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr anchor="ctr"/><a:p/>' // &
             '</p:txBody></p:sp></p:spTree></p:cSld></p:sldMaster>'))
         call zip_add(z, "ppt/slideLayouts/slideLayout1.xml", str_to_bytes('<p:sldLayout ' // NSP // '><p:cSld>' // &
-            '<p:spTree>' // TREE // '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Right"/><p:cNvSpPr/><p:nvPr>' // &
+            '<p:spTree>' // TREE // '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Low"/><p:cNvSpPr/><p:nvPr><p:ph ' // &
+            'type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr anchor="b"/><a:p/></p:txBody>' // &
+            '</p:sp><p:sp><p:nvSpPr><p:cNvPr id="2" name="Right"/><p:cNvSpPr/><p:nvPr>' // &
             '<p:ph sz="half" idx="2"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p/></p:txBody>' // &
-            '</p:sp></p:spTree></p:cSld></p:sldLayout>'))
+            '</p:sp>' // &
+            '</p:spTree></p:cSld></p:sldLayout>'))
         call zip_add(z, "ppt/slideLayouts/_rels/slideLayout1.xml.rels", str_to_bytes(PKG // '<Relationship ' // &
             'Id="rId1" Type="' // RELS // 'slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>'))
         call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // TREE // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="5" name="Orphan"/><p:cNvSpPr/><p:nvPr><p:ph type="body" ' // &
+            'idx="4294967295"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" ' // &
+            'cy="914400"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>o</a:t></a:r></a:p></p:txBody>' // &
+            '</p:sp>' // &
             '<p:sp><p:nvSpPr><p:cNvPr id="4" name="List"/><p:cNvSpPr/><p:nvPr><p:ph sz="half" idx="2"/>' // &
             '</p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="4572000" cy="4572000"/>' // &
             '</a:xfrm></p:spPr><p:txBody><a:bodyPr/>' // &
@@ -1949,6 +1956,8 @@ contains
         call check(d%paras(q)%label_rp%bold == 1 .and. d%paras(q)%label_rp%size == 22, &
             "a number in its first run's weight and size")
         call check(d%shapes(sh)%anchor == ANCHOR_TOP, "a placeholder anchored as the master's of its type")
+        call check(d%shapes(d%slides(1)%shapes(size(d%slides(1)%shapes) - 1))%anchor == ANCHOR_TOP, &
+            "an orphan placeholder (idx 4294967295) from the master, not the layout")
     end subroutine check_slide_numbers
 
     subroutine check_slide_builds()
