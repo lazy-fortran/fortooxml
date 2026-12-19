@@ -45,6 +45,11 @@ module ooxml_pptx
         real :: bullet_size = 1.0
         integer :: line_pct = 0          ! a:lnSpc a:spcPct in thousandths of a percent
         character(len=64) :: bullet_font = ""
+        ! a:buSzPts in half points (0: a share of the text's size)
+        integer :: bullet_pts = 0
+        ! a:buAutoNum: its scheme ("" for a character bullet) and first number
+        character(len=24) :: auto_scheme = ""
+        integer :: auto_start = 1
     end type level_t
 
     type :: style9_t
@@ -491,17 +496,33 @@ contains
             lv%bullet = .true.
             lv%no_bullet = .false.
             lv%bullet_char = symbol_char(at(d, k, c, "char"), lv%bullet_font)
+            lv%auto_scheme = ""
         end if
         c = child(d, k, ppr, "buAutoNum")
         if (c > 0) then
             lv%bullet = .true.
             lv%no_bullet = .false.
-            lv%bullet_char = "1."
+            lv%auto_scheme = at(d, k, c, "type")
+            if (len_trim(lv%auto_scheme) == 0) lv%auto_scheme = "arabicPeriod"
+            lv%auto_start = 1
+            if (xml_has_attr(d%parts(k)%xml, c, "startAt")) lv%auto_start = nint(num(at(d, k, c, "startAt")))
+            lv%bullet_char = auto_label(lv%auto_scheme, lv%auto_start)
         end if
         c = child(d, k, ppr, "buClr")
         if (c > 0) lv%bullet_color = color_of(d, k, c)
         c = child(d, k, ppr, "buSzPct")
-        if (c > 0) lv%bullet_size = real(num(at(d, k, c, "val"))) / 100000.0
+        if (c > 0) then
+            lv%bullet_size = real(num(at(d, k, c, "val"))) / 100000.0
+            lv%bullet_pts = 0
+        end if
+        c = child(d, k, ppr, "buSzPts")
+        if (c > 0) lv%bullet_pts = max(2, nint(num(at(d, k, c, "val")) / 50.0))
+        if (child(d, k, ppr, "buSzTx") > 0) then
+            lv%bullet_size = 1.0
+            lv%bullet_pts = 0
+        end if
+        if (child(d, k, ppr, "buFontTx") > 0) lv%bullet_font = ""
+        if (child(d, k, ppr, "buClrTx") > 0) lv%bullet_color = -1
         e = child(d, k, ppr, "defRPr")
         if (e > 0) call read_rpr(d, k, e, lv%rp)
     end subroutine read_ppr
@@ -770,6 +791,63 @@ contains
         call shapes_of(d, kd, tree, list, layout, master, defaults, .false., g)
     end subroutine diagram_shapes
 
+    function auto_label(scheme, n) result(t)
+        !! Number n as a:buAutoNum's scheme writes it (ECMA-376
+        !! ST_TextAutonumberScheme): arabic, roman or letters, followed by a
+        !! period or a parenthesis or enclosed in two; other schemes as arabic
+        !! with a period.
+        character(*), intent(in) :: scheme
+        integer, intent(in) :: n
+        character(len=:), allocatable :: t
+        character(len=16) :: s
+        integer :: j
+        if (index(scheme, "roman") == 1) then
+            t = roman(n)
+            if (scheme(6:7) == "Lc") t = lower(t)
+        else if (index(scheme, "alpha") == 1) then
+            ! a to z, then aa, bb, ...
+            j = mod(max(n, 1) - 1, 26)
+            t = repeat(achar(iachar("A") + j), (max(n, 1) - 1) / 26 + 1)
+            if (scheme(6:7) == "Lc") t = lower(t)
+        else
+            write (s, '(i0)') n
+            t = trim(s)
+        end if
+        if (index(scheme, "ParenBoth") > 0) then
+            t = "(" // t // ")"
+        else if (index(scheme, "ParenR") > 0) then
+            t = t // ")"
+        else if (index(scheme, "Plain") == 0) then
+            t = t // "."
+        end if
+    contains
+        function roman(v) result(r)
+            integer, intent(in) :: v
+            character(len=:), allocatable :: r
+            integer, parameter :: vals(13) = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+            character(len=2), parameter :: syms(13) = [character(2) :: "M", "CM", "D", "CD", "C", "XC", "L", &
+                "XL", "X", "IX", "V", "IV", "I"]
+            integer :: x, i
+            r = ""
+            x = max(1, min(v, 3999))
+            do i = 1, 13
+                do while (x >= vals(i))
+                    r = r // trim(syms(i))
+                    x = x - vals(i)
+                end do
+            end do
+        end function roman
+        function lower(u) result(l)
+            character(*), intent(in) :: u
+            character(len=len(u)) :: l
+            integer :: i
+            l = u
+            do i = 1, len(u)
+                if (u(i:i) >= "A" .and. u(i:i) <= "Z") l(i:i) = achar(iachar(u(i:i)) + 32)
+            end do
+        end function lower
+    end function auto_label
+
     integer function alternative(d, k, ac) result(x)
         !! The child of mc:AlternateContent ac whose shapes are read: the
         !! first mc:Choice whose first element is a shape, group, connector,
@@ -875,8 +953,10 @@ contains
         idx0 = at(d, ph(1), ph(2), "idx")
         if (len(ty0) == 0) ty0 = "body"
         tree = path(d, k, d%parts(k)%xml%root, [character(8) :: "cSld", "spTree"])
-        ! by index first, then by type
+        ! by index first, then by type; a master holds one placeholder of each
+        ! type, and its indices are not those of the layouts (PowerPoint)
         c = d%parts(k)%xml%nodes(tree)%first
+        if (xml_local(d%parts(k)%xml, d%parts(k)%xml%root) == "sldMaster") c = 0
         do while (c > 0)
             if (d%parts(k)%xml%nodes(c)%kind == XML_ELEMENT) then
                 p = placeholder(d, k, c)
@@ -1090,6 +1170,11 @@ contains
         type(level_t) :: lv
         type(rprops_t) :: rp
         character(len=:), allocatable :: text
+        ! automatic numbers per level: the scheme counted and the last number
+        character(len=24) :: counting(9)
+        integer :: number(9)
+        counting = ""
+        number = 0
         p = d%parts(k)%xml%nodes(tx)%first
         do while (p > 0)
             if (d%parts(k)%xml%nodes(p)%kind == XML_ELEMENT) then
@@ -1110,11 +1195,42 @@ contains
                     para = doc_add_para(d, lv%pp, lv%rp)
                     d%paras(para)%part = k
                     d%paras(para)%node = p
+                    ! a paragraph ends the numbering of the levels below it, and
+                    ! of its own unless numbered in the same scheme; an empty one
+                    ! gets no number and leaves the count alone (PowerPoint)
+                    if (has_text(p)) then
+                        counting(lvn + 1:) = ""
+                        if (lv%bullet .and. .not. lv%no_bullet .and. len_trim(lv%auto_scheme) > 0) then
+                            if (counting(lvn) == lv%auto_scheme) then
+                                number(lvn) = number(lvn) + 1
+                            else
+                                counting(lvn) = lv%auto_scheme
+                                number(lvn) = lv%auto_start
+                            end if
+                            lv%bullet_char = auto_label(lv%auto_scheme, number(lvn))
+                        else
+                            counting(lvn) = ""
+                        end if
+                    end if
                     if (lv%bullet .and. .not. lv%no_bullet .and. has_text(p)) then
+                        ! the label in the first run's size, weight, slant and
+                        ! colour, unless the bullet sets its own (PowerPoint)
+                        rp = lv%rp
+                        r = child(d, k, p, "r")
+                        if (r > 0) then
+                            call read_rpr(d, k, child(d, k, r, "rPr"), rp)
+                            if (child(d, k, r, "rPr") > 0) then
+                                if (xml_has_attr(d%parts(k)%xml, child(d, k, r, "rPr"), "sz")) &
+                                    rp%size = max(2, nint(rp%size * s%font_scale))
+                            end if
+                        end if
                         d%paras(para)%label = lv%bullet_char
-                        d%paras(para)%label_rp = lv%rp
+                        d%paras(para)%label_rp = rp
                         if (lv%bullet_color >= 0) d%paras(para)%label_rp%color = lv%bullet_color
-                        d%paras(para)%label_rp%size = max(2, nint(lv%rp%size * lv%bullet_size))
+                        d%paras(para)%label_rp%size = max(2, nint(rp%size * lv%bullet_size))
+                        if (lv%bullet_pts > 0) d%paras(para)%label_rp%size = lv%bullet_pts
+                        if (len_trim(lv%auto_scheme) == 0 .and. len_trim(lv%bullet_font) > 0 .and. &
+                            lv%bullet_font(1:1) /= "+") d%paras(para)%label_rp%font = lv%bullet_font
                         d%paras(para)%label_suffix = "tab"
                     end if
                     c = d%parts(k)%xml%nodes(p)%first
