@@ -622,7 +622,7 @@ contains
         type(pptx_t), intent(inout) :: d
         integer, intent(in) :: s
         type(style9_t), intent(in) :: defaults
-        integer :: layout, master, tree
+        integer :: layout, master, tree, first
         type(slide_t) :: sl
         type(status_t) :: st
         type(slide_t), allocatable :: grown(:)
@@ -650,7 +650,9 @@ contains
             call shapes_of(d, layout, tree, sl%shapes, layout, master, defaults, .true., [0.0d0, 0.0d0, 1.0d0, 1.0d0])
         end if
         tree = path(d, s, d%parts(s)%xml%root, [character(8) :: "cSld", "spTree"])
+        first = d%n_shapes + 1
         call shapes_of(d, s, tree, sl%shapes, layout, master, defaults, .false., [0.0d0, 0.0d0, 1.0d0, 1.0d0])
+        call read_builds(d, s, first, sl)
         allocate (grown(size(d%slides) + 1))
         grown(1:size(d%slides)) = d%slides
         grown(size(grown)) = sl
@@ -848,6 +850,153 @@ contains
         end function lower
     end function auto_label
 
+    subroutine nv_props(d, k, sp, id, name)
+        !! The id and name of shape element sp (its p:cNvPr).
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, sp
+        integer, intent(inout) :: id
+        character(*), intent(inout) :: name
+        integer :: nv, c
+        nv = d%parts(k)%xml%nodes(sp)%first
+        do while (nv > 0)
+            if (d%parts(k)%xml%nodes(nv)%kind == XML_ELEMENT) then
+                if (index(xml_local(d%parts(k)%xml, nv), "nv") == 1) exit
+            end if
+            nv = d%parts(k)%xml%nodes(nv)%next
+        end do
+        if (nv <= 0) return
+        c = child(d, k, nv, "cNvPr")
+        if (c <= 0) return
+        id = nint(num(at(d, k, c, "id")))
+        name = at(d, k, c, "name")
+    end subroutine nv_props
+
+    integer function subtree_end(d, k, x) result(e)
+        !! The last node of element x's subtree: nodes are numbered in
+        !! document order, so a subtree's nodes follow its element.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, x
+        integer :: y
+        y = x
+        do while (y > 0)
+            if (d%parts(k)%xml%nodes(y)%next > 0) then
+                e = d%parts(k)%xml%nodes(y)%next - 1
+                return
+            end if
+            y = d%parts(k)%xml%nodes(y)%parent
+        end do
+        e = size(d%parts(k)%xml%nodes)
+    end function subtree_end
+
+    subroutine read_builds(d, s, first, sl)
+        !! The clicks of slide part s's main animation sequence: each group
+        !! started by a click is a step; an entrance shows its shape (or the
+        !! paragraphs of its p:pRg) from that step, an exit removes them.
+        !! Effects before the first click run as the slide opens. Shapes
+        !! first .. d%n_shapes are the slide's own.
+        type(pptx_t), intent(inout) :: d
+        integer, intent(in) :: s, first
+        type(slide_t), intent(inout) :: sl
+        integer :: ms, list, g, e, t, j, step, last, tg, rg
+        character(len=:), allocatable :: cls
+        ms = 0
+        if (child(d, s, d%parts(s)%xml%root, "timing") == 0) return
+        do j = 1, size(d%parts(s)%xml%nodes)
+            if (d%parts(s)%xml%nodes(j)%kind /= XML_ELEMENT) cycle
+            if (xml_local(d%parts(s)%xml, j) /= "cTn") cycle
+            if (at(d, s, j, "nodeType") /= "mainSeq") cycle
+            ms = j
+            exit
+        end do
+        if (ms == 0) return
+        list = child(d, s, ms, "childTnLst")
+        if (list == 0) return
+        step = 0
+        g = d%parts(s)%xml%nodes(list)%first
+        do while (g > 0)
+            if (d%parts(s)%xml%nodes(g)%kind == XML_ELEMENT) then
+                last = subtree_end(d, s, g)
+                do e = g, last
+                    if (d%parts(s)%xml%nodes(e)%kind /= XML_ELEMENT) cycle
+                    if (xml_local(d%parts(s)%xml, e) /= "cTn") cycle
+                    if (at(d, s, e, "nodeType") == "clickEffect") then
+                        step = step + 1
+                        exit
+                    end if
+                end do
+                do e = g, last
+                    if (d%parts(s)%xml%nodes(e)%kind /= XML_ELEMENT) cycle
+                    if (xml_local(d%parts(s)%xml, e) /= "cTn") cycle
+                    cls = at(d, s, e, "presetClass")
+                    if (cls /= "entr" .and. cls /= "exit") cycle
+                    tg = 0
+                    do t = e, subtree_end(d, s, e)
+                        if (d%parts(s)%xml%nodes(t)%kind /= XML_ELEMENT) cycle
+                        if (xml_local(d%parts(s)%xml, t) == "spTgt") then
+                            tg = t
+                            exit
+                        end if
+                    end do
+                    if (tg == 0) cycle
+                    rg = 0
+                    do t = tg, subtree_end(d, s, tg)
+                        if (d%parts(s)%xml%nodes(t)%kind /= XML_ELEMENT) cycle
+                        if (xml_local(d%parts(s)%xml, t) == "pRg") rg = t
+                    end do
+                    call build(nint(num(at(d, s, tg, "spid"))), cls == "entr", rg)
+                end do
+            end if
+            g = d%parts(s)%xml%nodes(g)%next
+        end do
+        sl%steps = step
+    contains
+        subroutine build(spid, entrance, rg)
+            !! Shape spid's (or a group's shapes') step, or its paragraphs'.
+            integer, intent(in) :: spid, rg
+            logical, intent(in) :: entrance
+            integer, allocatable :: ids(:)
+            integer :: j, b, q, p1, p2
+            ids = members(spid)
+            do j = first, d%n_shapes
+                if (.not. any(ids == d%shapes(j)%id)) cycle
+                if (rg > 0) then
+                    p1 = nint(num(at(d, s, rg, "st"))) + 1
+                    p2 = nint(num(at(d, s, rg, "end"))) + 1
+                    do b = max(1, p1), min(p2, size(d%shapes(j)%blocks))
+                        q = d%blocks(d%shapes(j)%blocks(b))%index
+                        if (entrance .and. d%paras(q)%appear == 0) d%paras(q)%appear = step
+                        if (.not. entrance .and. d%paras(q)%leave == 0) d%paras(q)%leave = step
+                    end do
+                else
+                    if (entrance .and. d%shapes(j)%appear == 0) d%shapes(j)%appear = step
+                    if (.not. entrance .and. d%shapes(j)%leave == 0) d%shapes(j)%leave = step
+                end if
+            end do
+        end subroutine build
+        function members(spid) result(ids)
+            !! spid, or the ids of the shapes of the group spid.
+            integer, intent(in) :: spid
+            integer, allocatable :: ids(:)
+            integer :: j, c, nv, x
+            ids = [spid]
+            do j = 1, size(d%parts(s)%xml%nodes)
+                if (d%parts(s)%xml%nodes(j)%kind /= XML_ELEMENT) cycle
+                if (xml_local(d%parts(s)%xml, j) /= "cNvPr") cycle
+                if (nint(num(at(d, s, j, "id"))) /= spid) cycle
+                nv = d%parts(s)%xml%nodes(j)%parent
+                if (nv <= 0) return
+                x = d%parts(s)%xml%nodes(nv)%parent
+                if (x <= 0) return
+                if (xml_local(d%parts(s)%xml, x) /= "grpSp") return
+                do c = x, subtree_end(d, s, x)
+                    if (d%parts(s)%xml%nodes(c)%kind /= XML_ELEMENT) cycle
+                    if (xml_local(d%parts(s)%xml, c) == "cNvPr") ids = [ids, nint(num(at(d, s, c, "id")))]
+                end do
+                return
+            end do
+        end function members
+    end subroutine read_builds
+
     integer function alternative(d, k, ac) result(x)
         !! The child of mc:AlternateContent ac whose shapes are read: the
         !! first mc:Choice whose first element is a shape, group, connector,
@@ -915,6 +1064,7 @@ contains
         grown(size(grown)) = chart
         call move_alloc(grown, d%charts)
         s%chart = size(d%charts)
+        call nv_props(d, k, gf, s%id, s%name)
         sh = doc_add_shape(d, s)
     end function chart_frame
 
@@ -1119,6 +1269,7 @@ contains
             if (.not. allocated(s%blocks)) return
             if (size(s%blocks) == 0) return
         end if
+        call nv_props(d, k, sp, s%id, s%name)
         n = doc_add_shape(d, s)
     end function shape
 
