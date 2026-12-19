@@ -37,6 +37,7 @@ program test_fortooxml
     call check_toc_links()
     call check_nary_limits()
     call check_presentation()
+    call check_slide_diagram()
     call check_workbook()
     call check_chart()
     call check_helpy()
@@ -1644,6 +1645,74 @@ contains
         call check(d%paras(p)%label == achar(226) // achar(128) // achar(162) .and. d%paras(p)%pp%ind_left == 540 &
             .and. d%paras(p)%pp%ind_first == -540, "a bullet at the hanging indent")
     end subroutine check_presentation
+
+    subroutine check_slide_diagram()
+        !! A slide with a yellow background: a shape filled with the
+        !! background (useBgFill) is yellow, and a SmartArt diagram's shapes
+        !! come from its drawing part, placed in the graphic frame.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        use fortdoc, only: SHAPE_RECT
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d
+        type(status_t) :: st
+        integer :: sh
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:bg><p:bgPr>' // &
+            '<a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill></p:bgPr></p:bg><p:spTree>' // &
+            '<p:sp useBgFill="1"><p:nvSpPr><p:cNvPr id="2" name="Cover"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>' // &
+            '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="6858000"/></a:xfrm>' // &
+            '<a:prstGeom prst="rect"/></p:spPr><p:style><a:fillRef idx="1"><a:srgbClr val="0000FF"/>' // &
+            '</a:fillRef></p:style></p:sp><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="3" name="Art"/>' // &
+            '<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="914400" y="914400"/>' // &
+            '<a:ext cx="4572000" cy="2743200"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.' // &
+            'openxmlformats.org/drawingml/2006/diagram"><dgm:relIds xmlns:dgm="http://schemas.' // &
+            'openxmlformats.org/drawingml/2006/diagram" r:dm="rId3" r:lo="rId4" r:qs="rId4" r:cs="rId4"/>' // &
+            '</a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>'))
+        call zip_add(z, "ppt/slides/_rels/slide1.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId3" ' // &
+            'Type="' // RELS // 'diagramData" Target="../diagrams/data1.xml"/><Relationship Id="rId5" ' // &
+            'Type="http://schemas.microsoft.com/office/2007/relationships/diagramDrawing" ' // &
+            'Target="../diagrams/drawing1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/diagrams/data1.xml", str_to_bytes('<dgm:dataModel xmlns:dgm="http://schemas.' // &
+            'openxmlformats.org/drawingml/2006/diagram"><dgm:extLst><a:ext xmlns:a="http://schemas.' // &
+            'openxmlformats.org/drawingml/2006/main" uri="http://schemas.microsoft.com/office/drawing/2008/' // &
+            'diagram"><dsp:dataModelExt xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/' // &
+            'diagram" relId="rId5"/></a:ext></dgm:extLst></dgm:dataModel>'))
+        call zip_add(z, "ppt/diagrams/drawing1.xml", str_to_bytes('<dsp:drawing xmlns:dsp="http://schemas.' // &
+            'microsoft.com/office/drawing/2008/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/' // &
+            '2006/main"><dsp:spTree><dsp:nvGrpSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr>' // &
+            '<dsp:grpSpPr/><dsp:sp modelId="{1}"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/>' // &
+            '</dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x="0" y="457200"/><a:ext cx="1828800" cy="914400"/>' // &
+            '</a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></dsp:spPr>' // &
+            '</dsp:sp></dsp:spTree></dsp:drawing>'))
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        call check(st%ok(), "a slide with a diagram opens")
+        if (.not. st%ok()) return
+        call check(size(d%slides(1)%shapes) == 2, "a cover and the diagram's shape")
+        if (size(d%slides(1)%shapes) /= 2) return
+        sh = d%slides(1)%shapes(1)
+        call check(d%shapes(sh)%fill == int(z'FFFF00'), "a shape filled with the slide's background")
+        sh = d%slides(1)%shapes(2)
+        call check(d%shapes(sh)%kind == SHAPE_RECT .and. d%shapes(sh)%x == 914400 .and. &
+            d%shapes(sh)%y == 1371600 .and. d%shapes(sh)%fill == int(z'00FF00'), "a diagram's shape in its frame")
+    end subroutine check_slide_diagram
 
     subroutine check_workbook()
         !! Excel's number formats on known values, and a workbook of one sheet
