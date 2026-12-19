@@ -1786,7 +1786,11 @@ contains
             '</a:br></a:p><a:p><a14:m xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">' // &
             '<m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:oMath><m:f>' // &
             '<m:num><m:r><a:rPr sz="2000"/><m:t>cos' // achar(226) // achar(129) // achar(161) // '</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den>' // &
-            '</m:f></m:oMath></m:oMathPara></a14:m></a:p><a:p><a:endParaRPr sz="1000"/></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
+            '</m:f></m:oMath></m:oMathPara></a14:m></a:p><a:p><a:endParaRPr sz="1000"/></a:p><a:p><a:r><a:rPr><a:solidFill>' // &
+            '<a:srgbClr val="00FF00"/></a:solidFill><a:hlinkClick r:id=""/></a:rPr><a:t>go</a:t></a:r><a:r><a:rPr>' // &
+            '<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill><a:hlinkClick r:id=""><a:extLst><a:ext uri="x">' // &
+            '<ahyp:hlinkClr xmlns:ahyp="http://schemas.microsoft.com/office/drawing/2018/hyperlinkcolor" ' // &
+            'val="tx"/></a:ext></a:extLst></a:hlinkClick></a:rPr><a:t>on</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/slide2.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:bg><p:bgPr>' // &
             '<a:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:bgPr>' // &
             '</p:bg><p:spTree><p:sp useBgFill="1"><p:nvSpPr><p:cNvPr id="2" name="Cover"/><p:cNvSpPr/>' // &
@@ -1839,8 +1843,13 @@ contains
             "a line break in its own size")
         call check(d%paras(d%blocks(d%shapes(sh)%blocks(1))%index)%label == achar(226) // achar(150) // achar(184), &
             "a Wingdings 3 bullet in the private use area as the triangle it shows")
-        call check(size(d%shapes(sh)%blocks) == 3, "a paragraph of an equation and an empty one")
-        if (size(d%shapes(sh)%blocks) /= 3) return
+        call check(size(d%shapes(sh)%blocks) == 4, "a paragraph of an equation, an empty one and links")
+        if (size(d%shapes(sh)%blocks) /= 4) return
+        associate (r => d%runs(d%paras(d%blocks(d%shapes(sh)%blocks(4))%index)%first_run:))
+            call check(r(1)%rp%underline == 1 .and. r(1)%rp%color == d%theme_colors(11) .and. &
+                r(2)%rp%underline == 1 .and. r(2)%rp%color == int(z'00FF00'), &
+                "a hyperlink underlined in the theme's link colour, or its own when it asks")
+        end associate
         call check(d%paras(d%blocks(d%shapes(sh)%blocks(3))%index)%mark%size == 20, &
             "an empty paragraph in its mark's size")
         associate (r => d%runs(d%paras(d%blocks(d%shapes(sh)%blocks(2))%index)%first_run))
