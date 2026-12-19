@@ -2346,7 +2346,14 @@ contains
                                 d%runs(r)%part = k
                                 d%runs(r)%node = c
                             case ("br")
-                                r = doc_add_run(d, RUN_BREAK, "", lv%rp)
+                                ! the break's own size sets its line's height
+                                rp = lv%rp
+                                call read_rpr(d, k, child(d, k, c, "rPr"), rp)
+                                if (child(d, k, c, "rPr") > 0) then
+                                    if (xml_has_attr(d%parts(k)%xml, child(d, k, c, "rPr"), "sz")) &
+                                        rp%size = max(2, nint(rp%size * s%font_scale))
+                                end if
+                                r = doc_add_run(d, RUN_BREAK, "", rp)
                             end select
                         end if
                         c = d%parts(k)%xml%nodes(c)%next

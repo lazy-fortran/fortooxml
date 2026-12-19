@@ -1779,8 +1779,9 @@ contains
         call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:bg><p:bgPr>' // &
             GRAD // '</p:bgPr></p:bg><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Band"/><p:cNvSpPr/>' // &
             '<p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/>' // &
-            '</a:xfrm><a:prstGeom prst="rect"/>' // GRAD // '</p:spPr><p:txBody><a:bodyPr/><a:p><a:r>' // &
-            '<a:rPr>' // GRAD // '</a:rPr><a:t>Hi</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
+            '</a:xfrm><a:prstGeom prst="rect"/>' // GRAD // '</p:spPr><p:txBody><a:bodyPr/>' // &
+            '<a:p><a:r><a:rPr>' // GRAD // '</a:rPr><a:t>Hi</a:t></a:r><a:br><a:rPr sz="1000"/>' // &
+            '</a:br></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/slide2.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:bg><p:bgPr>' // &
             '<a:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:bgPr>' // &
             '</p:bg><p:spTree><p:sp useBgFill="1"><p:nvSpPr><p:cNvPr id="2" name="Cover"/><p:cNvSpPr/>' // &
@@ -1809,6 +1810,8 @@ contains
         call check(size(d%shapes(sh)%gradient%colours) == 2 .and. d%shapes(sh)%fill >= 0, "a shape's gradient fill")
         call check(d%runs(d%paras(d%blocks(d%shapes(sh)%blocks(1))%index)%first_run)%rp%color == &
             d%slides(1)%background, "gradient text in its mean colour")
+        call check(d%runs(d%paras(d%blocks(d%shapes(sh)%blocks(1))%index)%first_run + 1)%rp%size == 20, &
+            "a line break in its own size")
         call check(d%slides(2)%background_image == "ppt/media/sky.png", "a picture background")
         ! shapes with nothing to draw are no shapes of the slide
         call check(size(d%slides(2)%shapes) == 0, &
