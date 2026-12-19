@@ -1911,6 +1911,11 @@ contains
             if (xml_has_attr(d%parts(k)%xml, ln, "w")) s%line_w = int(num(at(d, k, ln, "w")), int64)
             f = child(d, k, ln, "solidFill")
             if (f > 0) s%line = color_of(d, k, f)
+            ! arrowheads at the outline's start and end
+            f = child(d, k, ln, "headEnd")
+            if (f > 0) call line_end(f, s%head, s%head_w, s%head_len)
+            f = child(d, k, ln, "tailEnd")
+            if (f > 0) call line_end(f, s%tail, s%tail_w, s%tail_len)
         end if
         ! an outline without its own fill (one giving only arrowheads or
         ! a width) takes the style's colour
@@ -1985,6 +1990,16 @@ contains
         end if
         call nv_props(d, k, sp, s%id, s%name)
         n = doc_add_shape(d, s)
+    contains
+        subroutine line_end(e, kind, w, length)
+            !! An a:headEnd or a:tailEnd: its type, "" for none, and size.
+            integer, intent(in) :: e
+            character(*), intent(inout) :: kind, w, length
+            kind = at(d, k, e, "type")
+            if (kind == "none") kind = ""
+            if (len(at(d, k, e, "w")) > 0) w = at(d, k, e, "w")
+            if (len(at(d, k, e, "len")) > 0) length = at(d, k, e, "len")
+        end subroutine line_end
     end function shape
 
     integer function xfrm(d, k, sp) result(x)
