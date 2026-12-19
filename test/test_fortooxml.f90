@@ -1707,13 +1707,28 @@ contains
             '<dsp:grpSpPr/><dsp:sp modelId="{1}"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/>' // &
             '</dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x="0" y="457200"/><a:ext cx="1828800" cy="914400"/>' // &
             '</a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></dsp:spPr>' // &
-            '</dsp:sp></dsp:spTree></dsp:drawing>'))
+            '</dsp:sp><dsp:sp modelId="{2}"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr>' // &
+            '<dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="457200"/></a:xfrm><a:prstGeom ' // &
+            'prst="rect"/><a:solidFill><a:srgbClr val="156082"><a:tint val="40000"/></a:srgbClr></a:solidFill>' // &
+            '</dsp:spPr></dsp:sp><dsp:sp modelId="{3}"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/>' // &
+            '</dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="457200"/></a:xfrm>' // &
+            '<a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="156082"><a:shade val="50000"/></a:srgbClr>' // &
+            '</a:solidFill></dsp:spPr></dsp:sp><dsp:sp modelId="{4}"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/>' // &
+            '<dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="457200" cy="457200"/>' // &
+            '</a:xfrm><a:prstGeom prst="rect"/><a:blipFill><a:blip r:embed="rId1" xmlns:r="http://schemas.' // &
+            'openxmlformats.org/officeDocument/2006/relationships"/><a:stretch><a:fillRect/></a:stretch>' // &
+            '</a:blipFill></dsp:spPr></dsp:sp></dsp:spTree></dsp:drawing>'))
+        call zip_add(z, "ppt/diagrams/_rels/drawing1.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
+            'Type="' // RELS // 'image" Target="../media/icon.png"/></Relationships>'))
         call zip_finish(z, bytes)
         call pptx_open(bytes, d, st)
         call check(st%ok(), "a slide with a diagram opens")
         if (.not. st%ok()) return
-        call check(size(d%slides(1)%shapes) == 2, "a cover and the diagram's shape")
-        if (size(d%slides(1)%shapes) /= 2) return
+        call check(size(d%slides(1)%shapes) == 5, "a cover and the diagram's four shapes")
+        if (size(d%slides(1)%shapes) /= 5) return
+        call check(d%shapes(d%slides(1)%shapes(3))%fill == int(z'CCD2D8') .and. &
+            d%shapes(d%slides(1)%shapes(4))%fill == int(z'0C445E'), "tint and shade in linear light")
+        call check(d%shapes(d%slides(1)%shapes(5))%image == "ppt/media/icon.png", "a shape filled with a picture")
         sh = d%slides(1)%shapes(1)
         call check(d%shapes(sh)%fill == int(z'FFFF00'), "a shape filled with the slide's background")
         sh = d%slides(1)%shapes(2)
