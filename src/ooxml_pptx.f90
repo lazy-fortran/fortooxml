@@ -1911,10 +1911,18 @@ contains
             if (xml_has_attr(d%parts(k)%xml, ln, "w")) s%line_w = int(num(at(d, k, ln, "w")), int64)
             f = child(d, k, ln, "solidFill")
             if (f > 0) s%line = color_of(d, k, f)
-        else if (xml_local(d%parts(k)%xml, sp) /= "pic") then
+        end if
+        ! an outline without its own fill (one giving only arrowheads or
+        ! a width) takes the style's colour
+        if (ln == 0 .or. (child(d, k, ln, "solidFill") == 0 .and. child(d, k, ln, "noFill") == 0 .and. &
+            child(d, k, ln, "gradFill") == 0)) then
+            if (xml_local(d%parts(k)%xml, sp) == "pic") then
+                continue
+            else
             f = path(d, k, sp, [character(8) :: "style", "lnRef"])
             if (f > 0) then
                 if (num(at(d, k, f, "idx")) > 0) s%line = color_of(d, k, f)
+            end if
             end if
         end if
         if (xml_local(d%parts(k)%xml, sp) == "pic") then
@@ -1932,8 +1940,9 @@ contains
                 call picture_props(d, k, blip, s)
             end if
         end if
-        ! the text: master's, layout's and the shape's list styles over the
-        ! master's title, body or other style over the presentation's
+        ! the text: master's, layout's and the shape's list styles over a
+        ! placeholder's title, body or other style of the master over the
+        ! presentation's
         tx = child(d, k, sp, "txBody")
         if (tx > 0) then
             st9 = defaults
@@ -1946,10 +1955,13 @@ contains
                 else if (ph > 0 .and. ty /= "dt" .and. ty /= "ftr" .and. ty /= "sldNum") then
                     call read_style(d, master, path(d, master, d%parts(master)%xml%root, &
                         [character(10) :: "txStyles", "bodyStyle"]), st9)
-                else
+                else if (ph > 0) then
                     call read_style(d, master, path(d, master, d%parts(master)%xml%root, &
                         [character(10) :: "txStyles", "otherStyle"]), st9)
                 end if
+                ! a shape that is no placeholder keeps the presentation's
+                ! default text style (PowerPoint 2024: 18 pt in a new shape,
+                ! not otherStyle's 13.5 pt of a 4:3 Office theme)
             end if
             if (msp > 0) call read_style(d, master, path(d, master, msp, [character(8) :: "txBody", "lstStyle"]), st9)
             if (lsp > 0) call read_style(d, layout, path(d, layout, lsp, [character(8) :: "txBody", "lstStyle"]), st9)
