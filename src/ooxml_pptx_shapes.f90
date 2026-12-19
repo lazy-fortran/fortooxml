@@ -62,7 +62,7 @@ contains
             merge('<p:cNvSpPr txBox="1"/>', '<p:cNvSpPr/>          ', spec%text_box) // &
             '<p:nvPr/></p:nvSpPr><p:spPr>' // sh_xfrm(x, y, cx, cy, spec%rotation, .false., .false.) // &
             '<a:prstGeom prst="' // geom // '"><a:avLst/></a:prstGeom>' // sh_fill(spec%fill) // &
-            sh_ln(spec%line, spec%line_w, "") // '</p:spPr>' // trim(merge(repeat(" ", len(SHAPE_STYLE)), SHAPE_STYLE, &
+            sh_ln(spec%line, spec%line_w, sh_dash(spec%dash)) // '</p:spPr>' // trim(merge(repeat(" ", len(SHAPE_STYLE)), SHAPE_STYLE, &
             spec%text_box)) // sh_text_body(spec%text, spec%text_size, spec%text_color) // '</p:sp>')], st)
     end subroutine pptx_shape_add
 
@@ -253,7 +253,8 @@ contains
             '<p:cNvCxnSpPr><a:stCxn id="' // itoa(from) // '" idx="' // itoa(ia - 1) // '"/><a:endCxn id="' // &
             itoa(to) // '" idx="' // itoa(ib - 1) // '"/></p:cNvCxnSpPr><p:nvPr/></p:nvCxnSpPr><p:spPr>' // &
             sh_route(d%shapes(a), ia, d%shapes(b), ib, route) // &
-            sh_ln(spec%line, spec%line_w, sh_ends(spec%head, spec%tail)) // '</p:spPr>' // CONNECTOR_STYLE // &
+            sh_ln(spec%line, spec%line_w, sh_dash(spec%dash) // sh_ends(spec%head, spec%tail)) // '</p:spPr>' // &
+            CONNECTOR_STYLE // &
             '</p:cxnSp>')], st)
     end subroutine pptx_shape_connect
 
@@ -299,6 +300,8 @@ contains
                                     '<a:endCxn id="' // at(d, k, s1, "id") // '" idx="' // itoa(ib - 1) // '"/>'), &
                                     sh_patch(d%parts(k)%xml%nodes(xf)%open_lo, d%parts(k)%xml%nodes(g)%close_hi, &
                                     sh_route(d%shapes(a), ia, d%shapes(b), ib, route))]
+                                ! its label (a text box named after it) beside its new end
+                                call follow(c, b, ib)
                             end if
                         end if
                     end if
@@ -307,7 +310,58 @@ contains
             c = d%parts(k)%xml%nodes(c)%next
         end do
         if (size(p) > 0) call sh_commit(d, k, p, st)
+    contains
+        subroutine follow(cxn, b, ib)
+            !! The text box named "<connector's name> label", if there is
+            !! one, moved to just before the connector's end at site ib of
+            !! shape b: above the way into a top side, beside the others.
+            integer, intent(in) :: cxn, b, ib
+            integer :: nv, el, m, lxf
+            real, allocatable :: sites(:, :)
+            real :: q(2), n(2), w, h, x, y
+            real, parameter :: GAP = 2.0 * 12700.0
+            nv = sh_cnvpr(d, k, cxn)
+            if (nv == 0) return
+            el = sh_find_name(d, k, tree, at(d, k, nv, "name") // " label")
+            if (el == 0) return
+            m = sh_model(d, slide, nint(num(at(d, k, sh_cnvpr(d, k, el), "id"))))
+            lxf = child(d, k, child(d, k, el, "spPr"), "xfrm")
+            if (m == 0 .or. lxf == 0) return
+            sites = sh_site_points(d%shapes(b))
+            q = sites(:, ib)
+            n = sh_side(d%shapes(b), q)
+            w = real(d%shapes(m)%cx)
+            h = real(d%shapes(m)%cy)
+            x = q(1) + 2 * GAP
+            y = q(2) - h - GAP
+            if (n(2) > 0.0) y = q(2) + GAP
+            if (n(1) < 0.0) x = q(1) - w - GAP
+            if (n(1) > 0.0) x = q(1) + GAP
+            p = [p, sh_patch(d%parts(k)%xml%nodes(lxf)%open_lo, d%parts(k)%xml%nodes(lxf)%close_hi, &
+                sh_xfrm(nint(x, int64), nint(y, int64), d%shapes(m)%cx, d%shapes(m)%cy, -1.0e30, .false., .false.))]
+        end subroutine follow
     end subroutine sh_reroute
+
+    integer function sh_find_name(d, k, tree, name) result(el)
+        !! The element of the shape named `name` in the shape tree, 0 if none.
+        class(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, tree
+        character(*), intent(in) :: name
+        integer :: n, c
+        el = 0
+        do n = tree + 1, subtree_end(d, k, tree)
+            if (d%parts(k)%xml%nodes(n)%kind /= XML_ELEMENT) cycle
+            select case (xml_local(d%parts(k)%xml, n))
+            case ("sp", "cxnSp", "pic", "graphicFrame", "grpSp")
+                c = sh_cnvpr(d, k, n)
+                if (c == 0) cycle
+                if (at(d, k, c, "name") == name) then
+                    el = n
+                    return
+                end if
+            end select
+        end do
+    end function sh_find_name
 
     subroutine sh_sites(a, b, route, busy_a, busy_b, segs, boxes, ia, ib, side_a, side_b)
         !! The connection sites of shapes a and b a connector of `route`
@@ -764,6 +818,16 @@ contains
         dy = abs(p(2) - (real(s%y) + real(s%cy) / 2)) / max(1.0, real(s%cy))
         sh_horizontal = dx >= dy
     end function sh_horizontal
+
+    function sh_dash(dash) result(x)
+        !! A preset dash for an outline, "" for none asked.
+        character(len=:), allocatable, intent(in) :: dash
+        character(len=:), allocatable :: x
+        x = ""
+        if (.not. allocated(dash)) return
+        if (len(dash) == 0) return
+        x = '<a:prstDash val="' // dash // '"/>'
+    end function sh_dash
 
     function sh_ends(head, tail) result(x)
         !! A line's arrowheads at its start (head) and end (tail).

@@ -2264,6 +2264,11 @@ contains
         ! from the box's right side (3, 1.5) in to the ellipse's left (5, 1.5)
         call check(abs(d%shapes(j)%x - 3 * IN) < 2 .and. abs(d%shapes(j)%cx - 2 * IN) < 2 .and. d%shapes(j)%cy < 2 &
             .and. abs(d%shapes(j)%y - 3 * IN / 2) < 2, "from the box's right side to the ellipse's left")
+        ! a label named after the connector, which moves with it
+        spec = shape_spec_t(x=7 * IN, y=6 * IN, cx=IN / 2, cy=IN / 4, text_box=.true.)
+        spec%name = "Connector 3 label"
+        spec%text = "yes"
+        call d%shape_add(1, spec, j, st)
         spec = shape_spec_t(x=IN, y=4 * IN)
         call d%shape_set(1, b, spec, st)
         call check(st%ok(), "the ellipse moved below the box: " // msg(st))
@@ -2274,6 +2279,9 @@ contains
         call check(abs(d%shapes(j)%rotation - 90.0) < 1.0e-3 .and. abs(d%shapes(j)%cx - 2 * IN) < 2 .and. &
             d%shapes(j)%cy < 2 .and. abs(d%shapes(j)%x + d%shapes(j)%cx / 2 - 2 * IN) < 2 .and. &
             abs(d%shapes(j)%y + d%shapes(j)%cy / 2 - 3 * IN) < 2, "the connector routed again, bottom to top")
+        j = shape_by_id(d, 5)
+        if (j > 0) call check(d%shapes(j)%y + d%shapes(j)%cy < 4 * IN .and. d%shapes(j)%y > 3 * IN .and. &
+            d%shapes(j)%x > 2 * IN .and. d%shapes(j)%x < 3 * IN, "its label just above where it enters the ellipse")
         ! a theme colour 80 % lighter, as PowerPoint writes it
         spec = shape_spec_t(x=4 * IN, y=6 * IN, cx=IN, cy=IN / 2, fill="accent1:80")
         call d%shape_add(1, spec, j, st)
@@ -2285,7 +2293,7 @@ contains
         call d%shape_add(1, spec, j, st)
         call check(st%ok() .and. index(slide_xml(d), '<p:cNvSpPr txBox="1"/>') > 0 .and. &
             count_of(slide_xml(d), "<p:style>") == count_of(slide_xml(d), "<p:sp>") + &
-            count_of(slide_xml(d), "<p:cxnSp>") - 1, "a text box without a style")
+            count_of(slide_xml(d), "<p:cxnSp>") - 2, "two text boxes (a label, this one) without a style")
         ! asked to leave the box by its left side: its site 1 (rect's
         ! sites: top, left, bottom, right)
         spec = shape_spec_t(line="000000")
@@ -2300,6 +2308,12 @@ contains
         call d%shape_connect(1, a, b, spec, j, st)
         call check(st%ok() .and. count_of(slide_xml(d), '<a:stCxn id="2" idx="2"/>') == 1, &
             "a second elbow from the box leaves by another site")
+        ! a dashed connector
+        spec = shape_spec_t(line="000000")
+        spec%dash = "dash"
+        call d%shape_connect(1, a, b, spec, j, st)
+        call check(st%ok() .and. index(slide_xml(d), '<a:prstDash val="dash"/>') > 0, "a dashed connector written")
+        if (st%ok()) call check(d%shapes(shape_by_id(d, j))%dash == "dash", "and read")
         call d%shape_delete(1, a, st)
         call check(st%ok() .and. shape_by_id(d, a) == 0 .and. shape_by_id(d, b) > 0, "the box deleted")
         call d%save("build/slide_shapes.pptx", st)
