@@ -660,7 +660,7 @@ contains
             if (parts(j) <= 0) cycle
             bg = path(d, parts(j), d%parts(parts(j))%xml%root, [character(8) :: "cSld", "bg"])
             if (bg <= 0) cycle
-            f = path(d, parts(j), bg, [character(8) :: "bgPr", "solidFill"])
+            f = path(d, parts(j), bg, [character(10) :: "bgPr", "solidFill"])
             if (f > 0) then
                 c = color_of(d, parts(j), f)
                 return
@@ -701,7 +701,11 @@ contains
                     end if
                 case ("graphicFrame")
                     sh = chart_frame(d, k, c, tf)
-                    if (sh > 0) list = [list, sh]
+                    if (sh > 0) then
+                        list = [list, sh]
+                    else
+                        call diagram_shapes(d, k, c, list, layout, master, defaults, tf)
+                    end if
                 case ("grpSp")
                     x = path(d, k, c, [character(8) :: "grpSpPr", "xfrm"])
                     g = tf
@@ -729,6 +733,42 @@ contains
             c = d%parts(k)%xml%nodes(c)%next
         end do
     end subroutine shapes_of
+
+    recursive subroutine diagram_shapes(d, k, gf, list, layout, master, defaults, tf)
+        !! The shapes of a SmartArt diagram in graphic frame gf of part k: the
+        !! drawing PowerPoint keeps beside the diagram's data holds them as
+        !! ordinary shapes in the frame's coordinates.
+        type(pptx_t), intent(inout) :: d
+        integer, intent(in) :: k, gf, layout, master
+        integer, allocatable, intent(inout) :: list(:)
+        type(style9_t), intent(in) :: defaults
+        real(8), intent(in) :: tf(4)
+        type(status_t) :: st
+        character(len=:), allocatable :: rid
+        integer :: ids, dm, kd, tree, x, j
+        real(8) :: g(4)
+        ids = path(d, k, gf, [character(12) :: "graphic", "graphicData", "relIds"])
+        x = xfrm(d, k, gf)
+        if (ids == 0 .or. x == 0) return
+        dm = part_of(d, target(d, k, at(d, k, ids, "r:dm")), st)
+        if (dm == 0) return
+        ! the data model names its drawing by a relationship of the slide
+        rid = ""
+        do j = 1, size(d%parts(dm)%xml%nodes)
+            if (d%parts(dm)%xml%nodes(j)%kind /= XML_ELEMENT) cycle
+            if (xml_local(d%parts(dm)%xml, j) /= "dataModelExt") cycle
+            rid = at(d, dm, j, "relId")
+            exit
+        end do
+        if (len(rid) == 0) return
+        kd = part_of(d, target(d, k, rid), st)
+        if (kd == 0) return
+        tree = child(d, kd, d%parts(kd)%xml%root, "spTree")
+        g = tf
+        g(1) = tf(1) + tf(3) * num(at(d, k, child(d, k, x, "off"), "x"))
+        g(2) = tf(2) + tf(4) * num(at(d, k, child(d, k, x, "off"), "y"))
+        call shapes_of(d, kd, tree, list, layout, master, defaults, .false., g)
+    end subroutine diagram_shapes
 
     integer function alternative(d, k, ac) result(x)
         !! The child of mc:AlternateContent ac whose shapes are read: the
@@ -936,6 +976,11 @@ contains
                 f = path(d, master, msp, [character(10) :: "spPr", "solidFill"])
                 if (f > 0) s%fill = color_of(d, master, f)
             end if
+        end if
+        if (f == 0 .and. any(at(d, k, sp, "useBgFill") == ["1   ", "true"])) then
+            ! filled with the background of the slide (or layout) it is on
+            f = sp
+            s%fill = background(d, k, layout, master)
         end if
         if (f == 0 .and. child(d, k, spr, "noFill") == 0) then
             ! a style's fill reference
