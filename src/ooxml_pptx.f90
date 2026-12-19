@@ -41,7 +41,7 @@ module ooxml_pptx
     type :: level_t
         !! A text style level: paragraph and run properties as read.
         type(pprops_t) :: pp
-        type(rprops_t) :: rp
+        type(rprops_t) :: rp, mark
         logical :: bullet = .false., no_bullet = .false.
         character(len=:), allocatable :: bullet_char
         integer :: bullet_color = -1
@@ -2328,9 +2328,9 @@ contains
         integer, intent(in) :: k, tx
         type(style9_t), intent(in) :: st9
         type(shape_t), intent(inout) :: s
-        integer :: p, ppr, lvn, c, r, para
+        integer :: p, ppr, lvn, c, r, para, e
         type(level_t) :: lv
-        type(rprops_t) :: rp
+        type(rprops_t) :: rp, mark
         character(len=:), allocatable :: text
         ! automatic numbers per level: the scheme counted and the last number
         character(len=24) :: counting(9)
@@ -2355,7 +2355,14 @@ contains
                     ! spacing in lines of the paragraph's own text
                     call finish(lv, first_size(p), s%line_reduction)
                     call note_font(d, trim(lv%rp%font))
-                    para = doc_add_para(d, lv%pp, lv%rp)
+                    ! its mark (a:endParaRPr) sizes it when it is empty
+                    mark = lv%rp
+                    e = child(d, k, p, "endParaRPr")
+                    if (e > 0) then
+                        call read_rpr(d, k, e, mark)
+                        if (xml_has_attr(d%parts(k)%xml, e, "sz")) mark%size = max(2, nint(mark%size * s%font_scale))
+                    end if
+                    para = doc_add_para(d, lv%pp, mark)
                     d%paras(para)%part = k
                     d%paras(para)%node = p
                     ! a paragraph ends the numbering of the levels below it, and
