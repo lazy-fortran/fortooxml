@@ -38,6 +38,7 @@ program test_fortooxml
     call check_nary_limits()
     call check_presentation()
     call check_slide_diagram()
+    call check_slide_numbers()
     call check_workbook()
     call check_chart()
     call check_helpy()
@@ -1713,6 +1714,83 @@ contains
         call check(d%shapes(sh)%kind == SHAPE_RECT .and. d%shapes(sh)%x == 914400 .and. &
             d%shapes(sh)%y == 1371600 .and. d%shapes(sh)%fill == int(z'00FF00'), "a diagram's shape in its frame")
     end subroutine check_slide_diagram
+
+    subroutine check_slide_numbers()
+        !! Automatic numbers counted per level as PowerPoint counts them, in
+        !! the first run's weight and size, and a placeholder's anchor taken
+        !! from the master's placeholder of its type, not of its index.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        use fortdoc, only: ANCHOR_TOP
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        character(*), parameter :: TREE = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/>' // &
+            '</p:nvGrpSpPr><p:grpSpPr/>'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d
+        type(status_t) :: st
+        character(len=8) :: labels(6)
+        integer :: sh, b, q, n
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slideMasters/slideMaster1.xml", str_to_bytes('<p:sldMaster ' // NSP // '><p:cSld>' // &
+            '<p:spTree>' // TREE // '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Body"/><p:cNvSpPr/><p:nvPr>' // &
+            '<p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr anchor="t"/><a:p/>' // &
+            '</p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Date"/><p:cNvSpPr/><p:nvPr>' // &
+            '<p:ph type="dt" idx="2"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr anchor="ctr"/><a:p/>' // &
+            '</p:txBody></p:sp></p:spTree></p:cSld></p:sldMaster>'))
+        call zip_add(z, "ppt/slideLayouts/slideLayout1.xml", str_to_bytes('<p:sldLayout ' // NSP // '><p:cSld>' // &
+            '<p:spTree>' // TREE // '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Right"/><p:cNvSpPr/><p:nvPr>' // &
+            '<p:ph sz="half" idx="2"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p/></p:txBody>' // &
+            '</p:sp></p:spTree></p:cSld></p:sldLayout>'))
+        call zip_add(z, "ppt/slideLayouts/_rels/slideLayout1.xml.rels", str_to_bytes(PKG // '<Relationship ' // &
+            'Id="rId1" Type="' // RELS // 'slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // TREE // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="4" name="List"/><p:cNvSpPr/><p:nvPr><p:ph sz="half" idx="2"/>' // &
+            '</p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="4572000" cy="4572000"/>' // &
+            '</a:xfrm></p:spPr><p:txBody><a:bodyPr/>' // &
+            '<a:p><a:pPr><a:buAutoNum type="arabicParenR" startAt="3"/></a:pPr><a:r><a:rPr sz="1100" b="1"/>' // &
+            '<a:t>three</a:t></a:r></a:p>' // &
+            '<a:p><a:pPr><a:buAutoNum type="arabicParenR" startAt="3"/></a:pPr><a:r><a:t>four</a:t></a:r></a:p>' // &
+            '<a:p><a:pPr lvl="1"><a:buAutoNum type="romanLcPeriod"/></a:pPr><a:r><a:t>one</a:t></a:r></a:p>' // &
+            '<a:p><a:pPr><a:buAutoNum type="arabicParenR" startAt="3"/></a:pPr><a:r><a:t>five</a:t></a:r></a:p>' // &
+            '<a:p><a:pPr><a:buAutoNum type="arabicParenR" startAt="3"/></a:pPr></a:p>' // &
+            '<a:p><a:pPr><a:buAutoNum type="arabicParenR" startAt="3"/></a:pPr><a:r><a:t>six</a:t></a:r></a:p>' // &
+            '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
+        call zip_add(z, "ppt/slides/_rels/slide1.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
+            'Type="' // RELS // 'slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>'))
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        call check(st%ok(), "a slide with numbered paragraphs opens")
+        if (.not. st%ok()) return
+        sh = d%slides(1)%shapes(size(d%slides(1)%shapes))
+        n = 0
+        labels = ""
+        do b = 1, min(6, size(d%shapes(sh)%blocks))
+            q = d%blocks(d%shapes(sh)%blocks(b))%index
+            n = n + 1
+            if (allocated(d%paras(q)%label)) labels(n) = d%paras(q)%label
+        end do
+        call check(n == 6 .and. all(labels == [character(8) :: "3)", "4)", "i.", "5)", "", "6)"]), &
+            "numbers counted per level from startAt, an empty paragraph unnumbered")
+        q = d%blocks(d%shapes(sh)%blocks(1))%index
+        call check(d%paras(q)%label_rp%bold == 1 .and. d%paras(q)%label_rp%size == 22, &
+            "a number in its first run's weight and size")
+        call check(d%shapes(sh)%anchor == ANCHOR_TOP, "a placeholder anchored as the master's of its type")
+    end subroutine check_slide_numbers
 
     subroutine check_workbook()
         !! Excel's number formats on known values, and a workbook of one sheet
