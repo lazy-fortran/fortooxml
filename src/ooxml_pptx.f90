@@ -279,7 +279,7 @@ contains
         type(pptx_t), intent(in) :: d
         integer, intent(in) :: k, node
         integer :: e, m
-        real :: lm, lo
+        real :: lo
         character(len=:), allocatable :: v
         c = -1
         if (node <= 0) return
@@ -330,14 +330,61 @@ contains
             return
         end select
         if (c < 0) return
-        lm = 1.0
-        lo = 0.0
-        m = child(d, k, e, "lumMod")
-        if (m > 0) lm = real(num(at(d, k, m, "val"))) / 100000.0
-        m = child(d, k, e, "lumOff")
-        if (m > 0) lo = real(num(at(d, k, m, "val"))) / 100000.0
-        if (lm /= 1.0 .or. lo /= 0.0) c = lum(c, lm, lo)
+        ! the transforms in their order: tint and shade in linear RGB, the
+        ! others on hue, saturation and luminance (as Office applies them)
+        m = d%parts(k)%xml%nodes(e)%first
+        do while (m > 0)
+            if (d%parts(k)%xml%nodes(m)%kind == XML_ELEMENT) then
+                lo = real(num(at(d, k, m, "val"))) / 100000.0
+                select case (xml_local(d%parts(k)%xml, m))
+                case ("tint"); c = linear(c, lo, .true.)
+                case ("shade"); c = linear(c, lo, .false.)
+                case ("lumMod"); c = hsl(c, 1.0, 0.0, 1.0, 0.0, lo, 0.0)
+                case ("lumOff"); c = hsl(c, 1.0, 0.0, 1.0, 0.0, 1.0, lo)
+                case ("satMod"); c = hsl(c, 1.0, 0.0, lo, 0.0, 1.0, 0.0)
+                case ("satOff"); c = hsl(c, 1.0, 0.0, 1.0, lo, 1.0, 0.0)
+                case ("hueMod"); c = hsl(c, lo, 0.0, 1.0, 0.0, 1.0, 0.0)
+                case ("hueOff"); c = hsl(c, 1.0, real(num(at(d, k, m, "val"))) / 21600000.0, 1.0, 0.0, 1.0, 0.0)
+                case ("inv"); c = ieor(c, int(z'FFFFFF'))
+                case ("gray"); c = hsl(c, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+                case ("comp"); c = hsl(c, 1.0, 0.5, 1.0, 0.0, 1.0, 0.0)
+                end select
+            end if
+            m = d%parts(k)%xml%nodes(m)%next
+        end do
     end function color_of
+
+    integer function linear(c, t, tint) result(r)
+        !! A tint towards white (c' = 1 - (1 - c) t) or a shade towards black
+        !! (c' = c t), each channel in linear light.
+        integer, intent(in) :: c
+        real, intent(in) :: t
+        logical, intent(in) :: tint
+        real :: v
+        integer :: j, ch
+        r = 0
+        do j = 2, 0, -1
+            v = real(iand(ishft(c, -8 * j), 255)) / 255.0
+            if (v <= 0.04045) then
+                v = v / 12.92
+            else
+                v = ((v + 0.055) / 1.055)**2.4
+            end if
+            if (tint) then
+                v = 1.0 - (1.0 - v) * t
+            else
+                v = v * t
+            end if
+            v = max(0.0, min(1.0, v))
+            if (v <= 0.0031308) then
+                v = 12.92 * v
+            else
+                v = 1.055 * v**(1.0 / 2.4) - 0.055
+            end if
+            ch = nint(255.0 * v)
+            r = ior(ishft(r, 8), ch)
+        end do
+    end function linear
 
     integer function slot_color(d, slot) result(c)
         type(pptx_t), intent(in) :: d
@@ -357,10 +404,11 @@ contains
         end select
     end function slot_color
 
-    integer function lum(c, m, o) result(r)
-        !! A colour's luminance times m plus o (HSL), as DrawingML applies them.
+    integer function hsl(c, hm, ho, sm, so, m, o) result(r)
+        !! A colour's hue, saturation and luminance (HSL) each times its
+        !! factor plus its offset (hue in turns), as DrawingML applies them.
         integer, intent(in) :: c
-        real, intent(in) :: m, o
+        real, intent(in) :: hm, ho, sm, so, m, o
         real :: rr, gg, bb, mx, mn, h, s, l, q, p
         rr = real(iand(ishft(c, -16), 255)) / 255.0
         gg = real(iand(ishft(c, -8), 255)) / 255.0
@@ -387,6 +435,8 @@ contains
             h = h / 6
         end if
         l = min(1.0, max(0.0, l * m + o))
+        s = min(1.0, max(0.0, s * sm + so))
+        h = modulo(h * hm + ho, 1.0)
         if (s == 0) then
             rr = l
             gg = l
@@ -420,7 +470,7 @@ contains
                 hue = p
             end if
         end function hue
-    end function lum
+    end function hsl
 
     ! --- text styles ---------------------------------------------------------
 
@@ -1263,6 +1313,13 @@ contains
                 s%image = target(d, k, at(d, k, blip, "r:embed"))
                 call picture_props(d, k, blip, s)
             end if
+        else if (spr > 0) then
+            ! a shape filled with a picture (the icons of SmartArt, say)
+            blip = path(d, k, spr, [character(8) :: "blipFill", "blip"])
+            if (blip > 0) then
+                s%image = target(d, k, at(d, k, blip, "r:embed"))
+                call picture_props(d, k, blip, s)
+            end if
         end if
         ! the text: master's, layout's and the shape's list styles over the
         ! master's title, body or other style over the presentation's
@@ -1293,7 +1350,7 @@ contains
             allocate (s%blocks(0))
             call paragraphs(d, k, tx, st9, s)
         end if
-        if (s%fill < 0 .and. s%line < 0 .and. s%kind /= SHAPE_PICTURE) then
+        if (s%fill < 0 .and. s%line < 0 .and. s%kind /= SHAPE_PICTURE .and. .not. allocated(s%image)) then
             if (.not. allocated(s%blocks)) return
             if (size(s%blocks) == 0) return
         end if
