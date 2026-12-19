@@ -986,18 +986,59 @@ contains
     ! --- slides --------------------------------------------------------------
 
     function symbol_char(c, font) result(t)
-        !! A bullet character of a symbol font (Wingdings, Symbol) as the
-        !! Unicode character it shows.
+        !! A bullet character of a symbol font (Wingdings 1 to 3, Symbol) as
+        !! the Unicode character it shows: its code given as a character
+        !! below 256 or in the private use area from U+F000. Wingdings 2 and
+        !! 3 signs with no glyph in common fonts become the nearest that has.
         character(*), intent(in) :: c, font
         character(len=:), allocatable :: t
         integer :: cp
         t = c
         if (len(c) == 0) return
         cp = iachar(c(1:1))
-        if (cp >= 192 .and. len(c) >= 2) cp = iand(cp, 31) * 64 + iand(iachar(c(2:2)), 63)
+        if (cp >= 224 .and. len(c) >= 3) then
+            cp = iand(cp, 15) * 4096 + iand(iachar(c(2:2)), 63) * 64 + iand(iachar(c(3:3)), 63)
+        else if (cp >= 192 .and. len(c) >= 2) then
+            cp = iand(cp, 31) * 64 + iand(iachar(c(2:2)), 63)
+        end if
+        if (cp >= 61440 .and. cp < 61696) cp = cp - 61440
+        if (cp >= 256) return
         select case (font)
-        case ("Wingdings", "Wingdings 2", "Wingdings 3")
-            if (cp < 256) t = bullet(utf8_encode(cp + 61440))
+        case ("Wingdings")
+            t = bullet(utf8_encode(cp + 61440))
+        case ("Wingdings 2")
+            select case (cp)
+            case (80); t = utf8_encode(10003)
+            case (82); t = utf8_encode(9745)
+            case (83); t = utf8_encode(9746)
+            case (149); t = utf8_encode(8226)
+            case (150:152); t = utf8_encode(9679)
+            case (159, 161, 190); t = utf8_encode(9724)
+            case (160); t = utf8_encode(9632)
+            case (174); t = utf8_encode(9670)
+            case (175); t = utf8_encode(9671)
+            case (184); t = utf8_encode(9674)
+            case (234); t = utf8_encode(9733)
+            case default; t = utf8_encode(9679)
+            end select
+        case ("Wingdings 3")
+            select case (cp)
+            case (102); t = utf8_encode(8592)
+            case (103); t = utf8_encode(8594)
+            case (104); t = utf8_encode(8593)
+            case (105); t = utf8_encode(8595)
+            case (112, 129); t = utf8_encode(9650)
+            case (113, 130); t = utf8_encode(9660)
+            case (114); t = utf8_encode(9651)
+            case (115); t = utf8_encode(9661)
+            case (116); t = utf8_encode(9668)
+            case (118); t = utf8_encode(9665)
+            case (119); t = utf8_encode(9655)
+            case (124:126, 128); t = utf8_encode(9656)
+            case (131); t = utf8_encode(9664)
+            case (132); t = utf8_encode(9654)
+            case default; t = utf8_encode(9658)
+            end select
         case ("Symbol")
             t = symbol_unicode(c)
         end select
