@@ -1781,7 +1781,8 @@ contains
             GRAD // '</p:bgPr></p:bg><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Band"/><p:cNvSpPr/>' // &
             '<p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/>' // &
             '</a:xfrm><a:prstGeom prst="rect"/>' // GRAD // '</p:spPr><p:txBody><a:bodyPr/>' // &
-            '<a:p><a:r><a:rPr>' // GRAD // '</a:rPr><a:t>Hi</a:t></a:r><a:br><a:rPr sz="1000"/>' // &
+            '<a:p><a:pPr><a:buFont typeface="Wingdings 3"/><a:buChar char="' // &
+            achar(239) // achar(129) // achar(189) // '"/></a:pPr><a:r><a:rPr>' // GRAD // '</a:rPr><a:t>Hi</a:t></a:r><a:br><a:rPr sz="1000"/>' // &
             '</a:br></a:p><a:p><a14:m xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">' // &
             '<m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:oMath><m:f>' // &
             '<m:num><m:r><a:rPr sz="2000"/><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den>' // &
@@ -1816,6 +1817,8 @@ contains
             d%slides(1)%background, "gradient text in its mean colour")
         call check(d%runs(d%paras(d%blocks(d%shapes(sh)%blocks(1))%index)%first_run + 1)%rp%size == 20, &
             "a line break in its own size")
+        call check(d%paras(d%blocks(d%shapes(sh)%blocks(1))%index)%label == achar(226) // achar(150) // achar(184), &
+            "a Wingdings 3 bullet in the private use area as the triangle it shows")
         call check(size(d%shapes(sh)%blocks) == 2, "a paragraph of an equation")
         if (size(d%shapes(sh)%blocks) /= 2) return
         associate (r => d%runs(d%paras(d%blocks(d%shapes(sh)%blocks(2))%index)%first_run))
