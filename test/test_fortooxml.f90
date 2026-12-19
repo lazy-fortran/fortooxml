@@ -38,6 +38,7 @@ program test_fortooxml
     call check_nary_limits()
     call check_presentation()
     call check_slide_diagram()
+    call check_slide_gradients()
     call check_slide_numbers()
     call check_slide_builds()
     call check_slide_table()
@@ -1743,6 +1744,67 @@ contains
         call check(d%shapes(sh)%kind == SHAPE_RECT .and. d%shapes(sh)%x == 914400 .and. &
             d%shapes(sh)%y == 1371600 .and. d%shapes(sh)%fill == int(z'00FF00'), "a diagram's shape in its frame")
     end subroutine check_slide_diagram
+
+    subroutine check_slide_gradients()
+        !! A slide with a gradient background, a shape and text filled with
+        !! gradients, and a slide with a picture background.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        character(*), parameter :: GRAD = '<a:gradFill><a:gsLst><a:gs pos="100000"><a:srgbClr val="0000FF"/>' // &
+            '</a:gs><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs></a:gsLst><a:lin ang="5400000" scaled="1"/>' // &
+            '</a:gradFill>'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d
+        type(status_t) :: st
+        integer :: sh
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/><Relationship Id="rId3" Type="' // RELS // &
+            'slide" Target="slides/slide2.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId3"/></p:sldIdLst>' // &
+            '<p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:bg><p:bgPr>' // &
+            GRAD // '</p:bgPr></p:bg><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Band"/><p:cNvSpPr/>' // &
+            '<p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/>' // &
+            '</a:xfrm><a:prstGeom prst="rect"/>' // GRAD // '</p:spPr><p:txBody><a:bodyPr/><a:p><a:r>' // &
+            '<a:rPr>' // GRAD // '</a:rPr><a:t>Hi</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
+        call zip_add(z, "ppt/slides/slide2.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:bg><p:bgPr>' // &
+            '<a:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:bgPr>' // &
+            '</p:bg><p:spTree/></p:cSld></p:sld>'))
+        call zip_add(z, "ppt/slides/_rels/slide2.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
+            'Type="' // RELS // 'image" Target="../media/sky.png"/></Relationships>'))
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        call check(st%ok(), "a deck with gradients opens")
+        if (.not. st%ok()) return
+        associate (g => d%slides(1)%background_gradient)
+            call check(size(g%colours) == 2, "a gradient background's two stops")
+            if (size(g%colours) /= 2) return
+            call check(g%colours(1) == int(z'FF0000') .and. g%colours(2) == int(z'0000FF') .and. &
+                g%at(1) == 0.0 .and. g%at(2) == 1.0, "the stops in order of position")
+            call check(abs(g%angle - 90.0) < 1e-4 .and. g%scaled .and. .not. g%radial, "a scaled linear angle")
+        end associate
+        call check(d%slides(1)%background == int(z'800080'), &
+            "a gradient background's mean colour")
+        sh = d%slides(1)%shapes(1)
+        call check(size(d%shapes(sh)%gradient%colours) == 2 .and. d%shapes(sh)%fill >= 0, "a shape's gradient fill")
+        call check(d%runs(d%paras(d%blocks(d%shapes(sh)%blocks(1))%index)%first_run)%rp%color == &
+            d%slides(1)%background, "gradient text in its mean colour")
+        call check(d%slides(2)%background_image == "ppt/media/sky.png", "a picture background")
+    end subroutine check_slide_gradients
 
     subroutine check_slide_numbers()
         !! Automatic numbers counted per level as PowerPoint counts them, in

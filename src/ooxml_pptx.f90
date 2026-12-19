@@ -612,12 +612,13 @@ contains
         if (ios /= 0) c = -1
     end function hex
 
-    integer function color_of(d, k, node) result(c)
+    integer function color_of(d, k, node, ph) result(c)
         !! The colour of a fill element (a:solidFill) or a colour element
         !! itself: sRGB, a scheme colour through the theme, with lumMod and
-        !! lumOff applied; -1 for none.
+        !! lumOff applied; -1 for none. A theme style's phClr is ph.
         type(pptx_t), intent(in) :: d
         integer, intent(in) :: k, node
+        integer, intent(in), optional :: ph
         integer :: e, m
         real :: lo
         character(len=:), allocatable :: v
@@ -664,7 +665,9 @@ contains
             case ("accent6"); c = d%theme_colors(10)
             case ("hlink"); c = d%theme_colors(11)
             case ("folHlink"); c = d%theme_colors(12)
-            case default; c = 0
+            case ("phClr")
+                c = 0
+                if (present(ph)) c = ph
             end select
         case default
             return
@@ -924,6 +927,7 @@ contains
         type(rprops_t), intent(inout) :: rp
         character(len=:), allocatable :: v
         integer :: c
+        type(gradient_t) :: g
         if (rpr <= 0) return
         if (xml_has_attr(d%parts(k)%xml, rpr, "sz")) rp%size = nint(num(at(d, k, rpr, "sz")) / 50)
         ! kerning from this size on, hundredths of a point (0 none)
@@ -966,6 +970,12 @@ contains
         end if
         c = child(d, k, rpr, "solidFill")
         if (c > 0) rp%color = color_of(d, k, c)
+        ! gradient text in its stops' mean colour
+        c = child(d, k, rpr, "gradFill")
+        if (c > 0) then
+            g = gradient_of(d, k, c, -1)
+            if (size(g%colours) > 0) rp%color = mean_colour(g%colours)
+        end if
         c = child(d, k, rpr, "highlight")
         if (c > 0) rp%highlight = color_of(d, k, c)
     end subroutine read_rpr
@@ -1027,7 +1037,7 @@ contains
         end if
         d%slide_number = size(d%slides) + 1
         allocate (sl%shapes(0))
-        sl%background = background(d, s, layout, master)
+        call background_fill(d, s, layout, master, sl%background, sl%background_gradient, sl%background_image)
         sl%hidden = at(d, s, d%parts(s)%xml%root, "show") == "0"
         ! the master's and the layout's own shapes (not placeholders) first
         if (master > 0 .and. layout > 0) then
@@ -1065,29 +1075,177 @@ contains
     end subroutine colour_map
 
     integer function background(d, s, layout, master) result(c)
-        !! The first solid background of the slide, its layout or master.
+        !! The background colour of the slide, its layout or master (a
+        !! gradient's mean colour).
         type(pptx_t), intent(in) :: d
         integer, intent(in) :: s, layout, master
-        integer :: parts(3), j, bg, f
+        type(gradient_t) :: g
+        character(len=:), allocatable :: image
+        call background_fill(d, s, layout, master, c, g, image)
+    end function background
+
+    subroutine background_fill(d, s, layout, master, c, g, image)
+        !! The first background of the slide, its layout or master: a colour
+        !! c, a gradient g (c its mean colour) or a picture (its part name),
+        !! given in place or as a theme background style (bgRef).
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: s, layout, master
+        integer, intent(out) :: c
+        type(gradient_t), intent(out) :: g
+        character(len=:), allocatable, intent(out) :: image
+        integer :: parts(3), j, bg, f, ph
         c = int(z'FFFFFF')
+        image = ""
         parts = [s, layout, master]
         do j = 1, 3
             if (parts(j) <= 0) cycle
             bg = path(d, parts(j), d%parts(parts(j))%xml%root, [character(8) :: "cSld", "bg"])
             if (bg <= 0) cycle
-            f = path(d, parts(j), bg, [character(10) :: "bgPr", "solidFill"])
+            f = child(d, parts(j), bg, "bgPr")
             if (f > 0) then
-                c = color_of(d, parts(j), f)
-                return
+                call fill_of(d, parts(j), f, -1, c, g, image)
+                if (c >= 0 .or. len(image) > 0) return
+                c = int(z'FFFFFF')
             end if
             f = child(d, parts(j), bg, "bgRef")
             if (f > 0) then
-                c = color_of(d, parts(j), f)
-                if (c >= 0) return
+                ph = color_of(d, parts(j), f)
+                c = ph
+                ! idx 1001 on: the theme's background styles
+                if (num(at(d, parts(j), f, "idx")) > 1000) call style_fill(d, "bgFillStyleLst", &
+                    int(num(at(d, parts(j), f, "idx"))) - 1000, ph, c, g, image)
+                if (c >= 0 .or. len(image) > 0) return
                 c = int(z'FFFFFF')
             end if
         end do
-    end function background
+    end subroutine background_fill
+
+    subroutine style_fill(d, list, n, ph, c, g, image)
+        !! The n-th fill of a theme's style list (fillStyleLst or
+        !! bgFillStyleLst), its phClr the colour ph.
+        type(pptx_t), intent(in) :: d
+        character(*), intent(in) :: list
+        integer, intent(in) :: n, ph
+        integer, intent(inout) :: c
+        type(gradient_t), intent(inout) :: g
+        character(len=:), allocatable, intent(inout) :: image
+        integer :: t, lst, e, j
+        t = d%theme_part
+        if (t <= 0 .or. n <= 0) return
+        lst = path(d, t, d%parts(t)%xml%root, [character(14) :: "themeElements", "fmtScheme", list])
+        if (lst <= 0) return
+        e = d%parts(t)%xml%nodes(lst)%first
+        j = 0
+        do while (e > 0)
+            if (d%parts(t)%xml%nodes(e)%kind == XML_ELEMENT) then
+                j = j + 1
+                if (j == n) then
+                    ! a container holding just this fill
+                    call fill_of(d, t, lst, ph, c, g, image, only=e)
+                    return
+                end if
+            end if
+            e = d%parts(t)%xml%nodes(e)%next
+        end do
+    end subroutine style_fill
+
+    subroutine fill_of(d, k, props, ph, c, g, image, only)
+        !! The fill among props' children (or the element `only`): solid,
+        !! gradient (c its mean colour) or picture; c is -1 for none and
+        !! left as it was when props holds no fill.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, props, ph
+        integer, intent(inout) :: c
+        type(gradient_t), intent(inout) :: g
+        character(len=:), allocatable, intent(inout) :: image
+        integer, intent(in), optional :: only
+        integer :: e, blip
+        e = d%parts(k)%xml%nodes(props)%first
+        if (present(only)) e = only
+        do while (e > 0)
+            if (d%parts(k)%xml%nodes(e)%kind == XML_ELEMENT) then
+                select case (xml_local(d%parts(k)%xml, e))
+                case ("solidFill")
+                    c = color_of(d, k, e, ph)
+                    return
+                case ("noFill")
+                    c = -1
+                    return
+                case ("gradFill")
+                    g = gradient_of(d, k, e, ph)
+                    if (size(g%colours) > 0) c = mean_colour(g%colours)
+                    return
+                case ("blipFill")
+                    blip = child(d, k, e, "blip")
+                    if (blip > 0) image = target(d, k, at(d, k, blip, "r:embed"))
+                    return
+                end select
+            end if
+            if (present(only)) return
+            e = d%parts(k)%xml%nodes(e)%next
+        end do
+    end subroutine fill_of
+
+    function gradient_of(d, k, gf, ph) result(g)
+        !! A gradient fill (a:gradFill): its stops in order of position and
+        !! its direction, a linear angle or the centre of a path gradient.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, gf, ph
+        type(gradient_t) :: g
+        integer :: lst, e, j, c
+        real :: p
+        allocate (g%colours(0), g%at(0))
+        lst = child(d, k, gf, "gsLst")
+        if (lst <= 0) return
+        e = d%parts(k)%xml%nodes(lst)%first
+        do while (e > 0)
+            if (d%parts(k)%xml%nodes(e)%kind == XML_ELEMENT) then
+                if (xml_local(d%parts(k)%xml, e) == "gs") then
+                    g%colours = [g%colours, color_of(d, k, e, ph)]
+                    g%at = [g%at, real(num(at(d, k, e, "pos"))) / 100000.0]
+                end if
+            end if
+            e = d%parts(k)%xml%nodes(e)%next
+        end do
+        ! the stops by position
+        do j = 2, size(g%at)
+            e = j
+            do while (e > 1)
+                if (g%at(e - 1) <= g%at(e)) exit
+                p = g%at(e); g%at(e) = g%at(e - 1); g%at(e - 1) = p
+                c = g%colours(e); g%colours(e) = g%colours(e - 1); g%colours(e - 1) = c
+                e = e - 1
+            end do
+        end do
+        e = child(d, k, gf, "lin")
+        if (e > 0) then
+            g%angle = real(num(at(d, k, e, "ang"))) / 60000.0
+            g%scaled = any(at(d, k, e, "scaled") == ["1   ", "true"])
+        end if
+        e = child(d, k, gf, "path")
+        if (e > 0) then
+            ! from the focus rectangle's centre outwards
+            g%radial = .true.
+            j = child(d, k, e, "fillToRect")
+            if (j > 0) g%centre = [(1.0 + real(num(at(d, k, j, "l")) - num(at(d, k, j, "r"))) / 100000.0) / 2, &
+                (1.0 + real(num(at(d, k, j, "t")) - num(at(d, k, j, "b"))) / 100000.0) / 2]
+        end if
+    end function gradient_of
+
+    integer function mean_colour(cs) result(c)
+        !! The channel-wise mean of colours.
+        integer, intent(in) :: cs(:)
+        integer :: j, ch
+        real :: v
+        c = 0
+        do j = 2, 0, -1
+            v = 0.0
+            do ch = 1, size(cs)
+                v = v + real(iand(ishft(max(cs(ch), 0), -8 * j), 255))
+            end do
+            c = ior(ishft(c, 8), nint(v / size(cs)))
+        end do
+    end function mean_colour
 
     recursive subroutine shapes_of(d, k, tree, list, layout, master, defaults, decoration, tf)
         !! The shapes of a shape tree (or group) of part k appended to list;
@@ -1837,8 +1995,8 @@ contains
         real(8), intent(in) :: tf(4)
         type(shape_t) :: s
         type(style9_t) :: st9
-        integer :: ph, lsp, msp, x, spr, geom, f, ln, tx, body, blip
-        character(len=:), allocatable :: ty, prst
+        integer :: ph, lsp, msp, x, spr, geom, f, ln, tx, body, blip, ref
+        character(len=:), allocatable :: ty, prst, style_image
         integer :: chain(3, 2), j
         ph = placeholder(d, k, sp)
         lsp = 0
@@ -1894,6 +2052,13 @@ contains
         s%fill = -1
         f = child(d, k, spr, "solidFill")
         if (f > 0) s%fill = color_of(d, k, f)
+        if (f == 0) then
+            f = child(d, k, spr, "gradFill")
+            if (f > 0) then
+                s%gradient = gradient_of(d, k, f, -1)
+                if (size(s%gradient%colours) > 0) s%fill = mean_colour(s%gradient%colours)
+            end if
+        end if
         if (f == 0 .and. child(d, k, spr, "noFill") == 0) then
             ! a placeholder's fill from its layout's or master's
             if (lsp > 0) then
@@ -1914,7 +2079,14 @@ contains
             ! a style's fill reference
             f = path(d, k, sp, [character(8) :: "style", "fillRef"])
             if (f > 0) then
-                if (num(at(d, k, f, "idx")) > 0) s%fill = color_of(d, k, f)
+                if (num(at(d, k, f, "idx")) > 0) then
+                    ref = color_of(d, k, f)
+                    s%fill = ref
+                    ! the theme's fill style, in the reference's colour
+                    style_image = ""
+                    call style_fill(d, "fillStyleLst", int(num(at(d, k, f, "idx"))), ref, s%fill, &
+                        s%gradient, style_image)
+                end if
             end if
         end if
         s%line = -1
