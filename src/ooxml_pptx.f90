@@ -57,6 +57,23 @@ module ooxml_pptx
         type(level_t) :: lvl(9)
     end type style9_t
 
+    integer(int64), parameter, public :: SHAPE_UNSET = -huge(1_int64)
+
+    type, public :: shape_spec_t
+        !! A shape as an agent asks for it: what is not given stays as it is
+        !! (or takes PowerPoint's default for a new shape). Places and sizes
+        !! in EMU, rotation in degrees; colours as RRGGBB, a theme colour
+        !! (accent1 .. accent6, tx1, tx2, bg1, bg2) or "none"; geometry a
+        !! preset's name (rect, roundRect, ellipse, rightArrow, ...).
+        integer(int64) :: x = SHAPE_UNSET, y = SHAPE_UNSET, cx = SHAPE_UNSET, cy = SHAPE_UNSET
+        integer(int64) :: line_w = SHAPE_UNSET
+        real :: rotation = -1.0e30
+        character(len=:), allocatable :: geometry, fill, line, text, name
+        ! a connector: straight, elbow or curved; arrowheads at its ends
+        character(len=:), allocatable :: route
+        logical :: head = .false., tail = .true.
+    end type shape_spec_t
+
     type, extends(editable_t) :: pptx_t
         !! A PowerPoint presentation: the common model with its package. Its
         !! text is edited through fortdoc_edit's interface (in
@@ -69,8 +86,14 @@ module ooxml_pptx
         ! the master's colour map: the theme slots tx1, bg1, tx2, bg2 stand for
         character(len=8) :: clr_map(4) = [character(8) :: "dk1", "lt1", "dk2", "lt2"]
         integer :: slide_number = 0
+        ! each slide's part
+        integer, allocatable :: slide_part(:)
     contains
         procedure :: image => pptx_image
+        procedure :: shape_add => pptx_shape_add
+        procedure :: shape_set => pptx_shape_set
+        procedure :: shape_delete => pptx_shape_delete
+        procedure :: shape_connect => pptx_shape_connect
         procedure :: insert => pptx_e_insert
         procedure :: delete => pptx_e_delete
         procedure :: split => pptx_e_split
@@ -182,6 +205,32 @@ module ooxml_pptx
             character(*), intent(in) :: name, text
             type(status_t), intent(out) :: st
         end subroutine pptx_e_restore
+
+        module subroutine pptx_shape_add(d, slide, spec, id, st)
+            class(pptx_t), intent(inout) :: d
+            integer, intent(in) :: slide
+            type(shape_spec_t), intent(in) :: spec
+            integer, intent(out) :: id
+            type(status_t), intent(out) :: st
+        end subroutine pptx_shape_add
+        module subroutine pptx_shape_set(d, slide, id, spec, st)
+            class(pptx_t), intent(inout) :: d
+            integer, intent(in) :: slide, id
+            type(shape_spec_t), intent(in) :: spec
+            type(status_t), intent(out) :: st
+        end subroutine pptx_shape_set
+        module subroutine pptx_shape_delete(d, slide, id, st)
+            class(pptx_t), intent(inout) :: d
+            integer, intent(in) :: slide, id
+            type(status_t), intent(out) :: st
+        end subroutine pptx_shape_delete
+        module subroutine pptx_shape_connect(d, slide, from, to, spec, id, st)
+            class(pptx_t), intent(inout) :: d
+            integer, intent(in) :: slide, from, to
+            type(shape_spec_t), intent(in) :: spec
+            integer, intent(out) :: id
+            type(status_t), intent(out) :: st
+        end subroutine pptx_shape_connect
     end interface
 
 contains
@@ -238,7 +287,7 @@ contains
         type(style9_t) :: defaults
         call package_main(d%pkg, main, st)
         if (.not. st%ok()) return
-        allocate (d%parts(8), d%slides(0), d%body(0), d%sections(0))
+        allocate (d%parts(8), d%slides(0), d%body(0), d%sections(0), d%slide_part(0))
         allocate (d%runs(256), d%paras(64), d%tables(8), d%blocks(64))
         pres = part_of(d, main, st)
         if (.not. st%ok()) return
@@ -257,6 +306,7 @@ contains
             if (d%parts(pres)%xml%nodes(k)%kind == XML_ELEMENT) then
                 j = part_of(d, target(d, pres, xml_attr(d%parts(pres)%xml, k, "r:id")), st)
                 if (st%ok()) call read_slide(d, j, defaults)
+                if (size(d%slide_part) < size(d%slides)) d%slide_part = [d%slide_part, j]
             end if
             k = d%parts(pres)%xml%nodes(k)%next
         end do
@@ -1903,6 +1953,12 @@ contains
             end if
             if (msp > 0) call read_style(d, master, path(d, master, msp, [character(8) :: "txBody", "lstStyle"]), st9)
             if (lsp > 0) call read_style(d, layout, path(d, layout, lsp, [character(8) :: "txBody", "lstStyle"]), st9)
+            ! the style's font colour (p:style's fontRef) under the shape's
+            ! own list styles and runs
+            f = path(d, k, sp, [character(8) :: "style", "fontRef"])
+            if (f > 0) then
+                if (color_of(d, k, f) >= 0) st9%lvl(:)%rp%color = color_of(d, k, f)
+            end if
             call read_style(d, k, child(d, k, tx, "lstStyle"), st9)
             body = child(d, k, tx, "bodyPr")
             call body_props(d, master, msp, s)

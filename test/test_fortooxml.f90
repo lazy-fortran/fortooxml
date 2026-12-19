@@ -45,6 +45,7 @@ program test_fortooxml
     call check_geometry()
     call check_slide_geometry()
     call check_slide_spacing()
+    call check_slide_shapes()
     call check_workbook()
     call check_chart()
     call check_helpy()
@@ -2196,6 +2197,102 @@ contains
         if (.not. st%ok() .or. d%n_paras < 1) return
         call check(d%paras(1)%pp%space_before == 288, "half a line of its own 24 pt text before it")
     end subroutine check_slide_spacing
+
+    subroutine check_slide_shapes()
+        !! Shapes added, connected, moved and deleted: two boxes side by
+        !! side joined by an elbow connector from the first's right side to
+        !! the second's left; the second moved below the first, the
+        !! connector then from the first's bottom to the second's top; the
+        !! first deleted, the connector loose at its start; all saved and
+        !! read back.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        integer(int64), parameter :: IN = 914400
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d, back
+        type(status_t) :: st
+        type(shape_spec_t) :: spec
+        integer :: a, b, c, j
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // &
+            '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' // &
+            '</p:spTree></p:cSld></p:sld>'))
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        call check(st%ok(), "an empty slide opens")
+        if (.not. st%ok()) return
+        spec = shape_spec_t(x=IN, y=IN, cx=2 * IN, cy=IN, fill="4472C4")
+        spec%text = "Start"
+        call d%shape_add(1, spec, a, st)
+        call check(st%ok() .and. a == 2, "a box added as shape 2")
+        spec = shape_spec_t(x=5 * IN, y=IN, cx=2 * IN, cy=IN, fill="4472C4")
+        spec%geometry = "ellipse"
+        call d%shape_add(1, spec, b, st)
+        call check(st%ok() .and. b == 3, "an ellipse added as shape 3")
+        ! (a black line: the test deck has no theme for the style's colour)
+        spec = shape_spec_t(line="000000")
+        spec%route = "elbow"
+        call d%shape_connect(1, a, b, spec, c, st)
+        call check(st%ok() .and. c == 4, "an elbow connector between them as shape 4")
+        j = shape_by_id(d, c)
+        call check(j > 0, "the connector in the model")
+        if (j == 0) return
+        ! from the box's right side (3, 1.5) in to the ellipse's left (5, 1.5)
+        call check(abs(d%shapes(j)%x - 3 * IN) < 2 .and. abs(d%shapes(j)%cx - 2 * IN) < 2 .and. d%shapes(j)%cy < 2 &
+            .and. abs(d%shapes(j)%y - 3 * IN / 2) < 2, "from the box's right side to the ellipse's left")
+        spec = shape_spec_t(x=IN, y=4 * IN)
+        call d%shape_set(1, b, spec, st)
+        call check(st%ok(), "the ellipse moved below the box: " // msg(st))
+        j = shape_by_id(d, c)
+        if (j == 0) return
+        ! now from the box's bottom (2, 2) down to the ellipse's top (2, 4):
+        ! a quarter-turned connector of 2 inches
+        call check(abs(d%shapes(j)%rotation - 90.0) < 1.0e-3 .and. abs(d%shapes(j)%cx - 2 * IN) < 2 .and. &
+            d%shapes(j)%cy < 2 .and. abs(d%shapes(j)%x + d%shapes(j)%cx / 2 - 2 * IN) < 2 .and. &
+            abs(d%shapes(j)%y + d%shapes(j)%cy / 2 - 3 * IN) < 2, "the connector routed again, bottom to top")
+        call d%shape_delete(1, a, st)
+        call check(st%ok() .and. shape_by_id(d, a) == 0 .and. shape_by_id(d, b) > 0, "the box deleted")
+        call d%save("build/slide_shapes.pptx", st)
+        call pptx_open_file("build/slide_shapes.pptx", back, st)
+        call check(st%ok() .and. shape_by_id(back, b) > 0 .and. shape_by_id(back, c) > 0 .and. &
+            shape_by_id(back, a) == 0, "saved and read back")
+        call d%shape_delete(1, 99, st)
+        call check(.not. st%ok(), "no shape 99 to delete")
+    end subroutine check_slide_shapes
+
+    integer function shape_by_id(e, id) result(k)
+        !! The model's shape with id `id`, 0 if none.
+        type(pptx_t), intent(in) :: e
+        integer, intent(in) :: id
+        integer :: q
+        k = 0
+        do q = 1, e%n_shapes
+            if (e%shapes(q)%id == id) k = q
+        end do
+    end function shape_by_id
+
+    function msg(s) result(m)
+        type(status_t), intent(in) :: s
+        character(len=:), allocatable :: m
+        m = ""
+        if (allocated(s%message)) m = s%message
+    end function msg
 
     function label_of(d, q) result(s)
         !! Paragraph q's list label, "" without one.
