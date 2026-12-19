@@ -1785,7 +1785,7 @@ contains
             achar(239) // achar(129) // achar(189) // '"/></a:pPr><a:r><a:rPr>' // GRAD // '</a:rPr><a:t>Hi</a:t></a:r><a:br><a:rPr sz="1000"/>' // &
             '</a:br></a:p><a:p><a14:m xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">' // &
             '<m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:oMath><m:f>' // &
-            '<m:num><m:r><a:rPr sz="2000"/><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den>' // &
+            '<m:num><m:r><a:rPr sz="2000"/><m:t>cos' // achar(226) // achar(129) // achar(161) // '</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den>' // &
             '</m:f></m:oMath></m:oMathPara></a14:m></a:p><a:p><a:endParaRPr sz="1000"/></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/slide2.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:bg><p:bgPr>' // &
             '<a:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:bgPr>' // &
@@ -1844,8 +1844,8 @@ contains
         call check(d%paras(d%blocks(d%shapes(sh)%blocks(3))%index)%mark%size == 20, &
             "an empty paragraph in its mark's size")
         associate (r => d%runs(d%paras(d%blocks(d%shapes(sh)%blocks(2))%index)%first_run))
-            call check(r%kind == RUN_MATH .and. r%display .and. r%math > 0 .and. r%text == "12" .and. &
-                r%rp%size == 40, "an equation shown apart, in its first run's size")
+            call check(r%kind == RUN_MATH .and. r%display .and. r%math > 0 .and. r%text == "cos2" .and. &
+                r%rp%size == 40, "an equation shown apart, in its first run's size, without invisible operators")
         end associate
         call check(d%slides(2)%background_image == "ppt/media/sky.png", "a picture background")
         ! a shape with nothing to draw is no shape of the slide
