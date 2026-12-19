@@ -1020,6 +1020,43 @@ contains
 
     ! --- slides --------------------------------------------------------------
 
+    function symbol_text(text, font) result(t)
+        !! Text in a symbol font with each character of the font's private
+        !! use area (U+F000 to U+F0FF) as the sign it shows.
+        character(*), intent(in) :: text, font
+        character(len=:), allocatable :: t
+        integer :: j, n
+        t = text
+        select case (font)
+        case ("Wingdings", "Wingdings 2", "Wingdings 3", "Symbol")
+        case default
+            return
+        end select
+        t = ""
+        j = 1
+        do while (j <= len(text))
+            n = 1
+            if (iachar(text(j:j)) >= 240) then
+                n = 4
+            else if (iachar(text(j:j)) >= 224) then
+                n = 3
+            else if (iachar(text(j:j)) >= 192) then
+                n = 2
+            end if
+            n = min(n, len(text) - j + 1)
+            if (n == 3 .and. text(j:j) == achar(239)) then
+                ! U+F000 to U+F0FF: EF 80 80 to EF 83 BF
+                if (iachar(text(j + 1:j + 1)) >= 128 .and. iachar(text(j + 1:j + 1)) <= 131) then
+                    t = t // symbol_char(text(j:j + 2), font)
+                    j = j + 3
+                    cycle
+                end if
+            end if
+            t = t // text(j:j + n - 1)
+            j = j + n
+        end do
+    end function symbol_text
+
     function symbol_char(c, font) result(t)
         !! A bullet character of a symbol font (Wingdings 1 to 3, Symbol) as
         !! the Unicode character it shows: its code given as a character
@@ -1040,7 +1077,24 @@ contains
         if (cp >= 256) return
         select case (font)
         case ("Wingdings")
-            t = bullet(utf8_encode(cp + 61440))
+            ! its arrows as the common arrows (alanwood.net's table maps them
+            ! to wide-headed ones few fonts have), else its bullets
+            select case (cp)
+            case (223, 231); t = utf8_encode(8592)
+            case (224, 232); t = utf8_encode(8594)
+            case (225, 233); t = utf8_encode(8593)
+            case (226, 234); t = utf8_encode(8595)
+            case (227, 235); t = utf8_encode(8598)
+            case (228, 236); t = utf8_encode(8599)
+            case (229, 237); t = utf8_encode(8601)
+            case (230, 238); t = utf8_encode(8600)
+            case (239); t = utf8_encode(8678)
+            case (240); t = utf8_encode(8680)
+            case (241); t = utf8_encode(8679)
+            case (242); t = utf8_encode(8681)
+            case (252); t = utf8_encode(10004)
+            case default; t = bullet(utf8_encode(cp + 61440))
+            end select
         case ("Wingdings 2")
             select case (cp)
             case (80); t = utf8_encode(10003)
@@ -2441,6 +2495,14 @@ contains
                                         rp%size = max(2, nint(rp%size * s%font_scale))
                                 end if
                                 text = xml_content(d%parts(k)%xml, child(d, k, c, "t"))
+                                ! characters of a symbol font (a:sym or a:latin Wingdings,
+                                ! Symbol) as the signs they show
+                                e = path(d, k, c, [character(8) :: "rPr", "sym"])
+                                if (e > 0) then
+                                    text = symbol_text(text, at(d, k, e, "typeface"))
+                                else
+                                    text = symbol_text(text, trim(rp%font))
+                                end if
                                 if (xml_local(d%parts(k)%xml, c) == "fld") then
                                     if (at(d, k, c, "type") == "slidenum") text = itoa(d%slide_number)
                                 end if

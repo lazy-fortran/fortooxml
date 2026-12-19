@@ -1790,7 +1790,8 @@ contains
             '<a:srgbClr val="00FF00"/></a:solidFill><a:hlinkClick r:id=""/></a:rPr><a:t>go</a:t></a:r><a:r><a:rPr>' // &
             '<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill><a:hlinkClick r:id=""><a:extLst><a:ext uri="x">' // &
             '<ahyp:hlinkClr xmlns:ahyp="http://schemas.microsoft.com/office/drawing/2018/hyperlinkcolor" ' // &
-            'val="tx"/></a:ext></a:extLst></a:hlinkClick></a:rPr><a:t>on</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
+            'val="tx"/></a:ext></a:extLst></a:hlinkClick></a:rPr><a:t>on</a:t></a:r><a:r><a:rPr><a:sym ' // &
+            'typeface="Wingdings"/></a:rPr><a:t>' // achar(239) // achar(131) // achar(160) // '</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/slide2.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:bg><p:bgPr>' // &
             '<a:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:bgPr>' // &
             '</p:bg><p:spTree><p:sp useBgFill="1"><p:nvSpPr><p:cNvPr id="2" name="Cover"/><p:cNvSpPr/>' // &
@@ -1849,6 +1850,7 @@ contains
             call check(r(1)%rp%underline == 1 .and. r(1)%rp%color == d%theme_colors(11) .and. &
                 r(2)%rp%underline == 1 .and. r(2)%rp%color == int(z'00FF00'), &
                 "a hyperlink underlined in the theme's link colour, or its own when it asks")
+            call check(r(3)%text == achar(226) // achar(134) // achar(146), "a Wingdings arrow in text as an arrow")
         end associate
         call check(d%paras(d%blocks(d%shapes(sh)%blocks(3))%index)%mark%size == 20, &
             "an empty paragraph in its mark's size")
