@@ -586,6 +586,8 @@ contains
         integer :: c
         if (rpr <= 0) return
         if (xml_has_attr(d%parts(k)%xml, rpr, "sz")) rp%size = nint(num(at(d, k, rpr, "sz")) / 50)
+        ! kerning from this size on, hundredths of a point (0 none)
+        if (xml_has_attr(d%parts(k)%xml, rpr, "kern")) rp%kern = nint(num(at(d, k, rpr, "kern")) / 50)
         v = at(d, k, rpr, "b")
         if (len(v) > 0) rp%bold = merge(1, 0, v == "1" .or. v == "true")
         v = at(d, k, rpr, "i")
