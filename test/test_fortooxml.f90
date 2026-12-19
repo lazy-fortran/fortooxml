@@ -2270,6 +2270,13 @@ contains
         call check(abs(d%shapes(j)%rotation - 90.0) < 1.0e-3 .and. abs(d%shapes(j)%cx - 2 * IN) < 2 .and. &
             d%shapes(j)%cy < 2 .and. abs(d%shapes(j)%x + d%shapes(j)%cx / 2 - 2 * IN) < 2 .and. &
             abs(d%shapes(j)%y + d%shapes(j)%cy / 2 - 3 * IN) < 2, "the connector routed again, bottom to top")
+        ! a text box: no style, PowerPoint's txBox mark
+        spec = shape_spec_t(x=4 * IN, y=5 * IN, cx=IN, cy=IN / 2, text_box=.true.)
+        spec%text = "label"
+        call d%shape_add(1, spec, j, st)
+        call check(st%ok() .and. index(slide_xml(d), '<p:cNvSpPr txBox="1"/>') > 0 .and. &
+            count_of(slide_xml(d), "<p:style>") == count_of(slide_xml(d), "<p:sp>") + &
+            count_of(slide_xml(d), "<p:cxnSp>") - 1, "a text box without a style")
         ! asked to leave the box by its left side: its site 1 (rect's
         ! sites: top, left, bottom, right)
         spec = shape_spec_t(line="000000")
