@@ -2073,20 +2073,28 @@ contains
             '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/>' // &
             '</p:nvGraphicFramePr><p:xfrm><a:off x="914400" y="914400"/><a:ext cx="3048000" cy="741680"/>' // &
             '</p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">' // &
-            '<a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid><a:gridCol w="1524000"/><a:gridCol ' // &
+            '<a:tbl><a:tblPr firstRow="1" bandRow="1"><a:tableStyleId>{S1}</a:tableStyleId></a:tblPr><a:tblGrid><a:gridCol w="1524000"/><a:gridCol ' // &
             'w="1524000"/></a:tblGrid><a:tr h="370840"><a:tc gridSpan="2"><a:txBody><a:bodyPr/><a:p><a:r>' // &
             '<a:t>Head</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc><a:tc hMerge="1"><a:txBody><a:bodyPr/>' // &
             '<a:p/></a:txBody><a:tcPr/></a:tc></a:tr><a:tr h="370840"><a:tc><a:txBody><a:bodyPr/><a:p><a:r>' // &
             '<a:t>a</a:t></a:r></a:p></a:txBody><a:tcPr marL="182880"><a:lnB w="25400"><a:solidFill>' // &
             '<a:srgbClr val="FF0000"/></a:solidFill></a:lnB></a:tcPr></a:tc><a:tc><a:txBody><a:bodyPr/><a:p>' // &
             '<a:r><a:t>b</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData>' // &
-            '</a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>'))
+            '</a:graphic></p:graphicFrame><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="5" name="Plain"/>' // &
+            '<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="914400" y="2743200"/>' // &
+            '<a:ext cx="1524000" cy="370840"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.' // &
+            'openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1"/><a:tblGrid><a:gridCol ' // &
+            'w="1524000"/></a:tblGrid><a:tr h="370840"><a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>c</a:t></a:r>' // &
+            '</a:p></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>' // &
+            '</p:spTree></p:cSld></p:sld>'))
         call zip_finish(z, bytes)
         call pptx_open(bytes, d, st)
         call check(st%ok(), "a slide with a table opens")
         if (.not. st%ok()) return
-        call check(size(d%slides(1)%shapes) == 1, "the table's frame a shape")
-        if (size(d%slides(1)%shapes) /= 1) return
+        call check(size(d%slides(1)%shapes) == 2, "the tables' frames shapes")
+        if (size(d%slides(1)%shapes) /= 2) return
+        q = d%shapes(d%slides(1)%shapes(2))%table
+        if (q > 0) call check(d%tables(q)%rows(1)%cells(1)%fill < 0, "a table without a style id plain")
         sh = d%slides(1)%shapes(1)
         t = d%shapes(sh)%table
         call check(d%shapes(sh)%kind == SHAPE_TABLE .and. d%shapes(sh)%x == 914400 .and. t > 0, &
