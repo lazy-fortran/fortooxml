@@ -71,6 +71,9 @@ module ooxml_pptx
         character(len=:), allocatable :: geometry, fill, line, text, name
         ! its text's size in points, else the theme's
         real :: text_size = 0.0
+        ! a text box as PowerPoint inserts one: no style, the theme's text
+        ! colour, no fill or outline unless given
+        logical :: text_box = .false.
         ! a connector: straight, elbow or curved; arrowheads at its ends
         character(len=:), allocatable :: route
         logical :: head = .false., tail = .true.

@@ -49,6 +49,8 @@ contains
         ! a new shape of PowerPoint's default size in the slide's middle
         cx = 1828800
         cy = 914400
+        if (spec%text_box) name = "TextBox " // itoa(id - 1)
+        if (allocated(spec%name)) name = spec%name
         if (spec%cx /= SHAPE_UNSET) cx = spec%cx
         if (spec%cy /= SHAPE_UNSET) cy = spec%cy
         x = (d%slide_w - cx) / 2
@@ -56,10 +58,12 @@ contains
         if (spec%x /= SHAPE_UNSET) x = spec%x
         if (spec%y /= SHAPE_UNSET) y = spec%y
         call sh_commit(d, k, [sh_patch(d%parts(k)%xml%nodes(tree)%close_lo, d%parts(k)%xml%nodes(tree)%close_lo - 1, &
-            '<p:sp><p:nvSpPr><p:cNvPr id="' // itoa(id) // '" name="' // xml_escape(name) // '"/><p:cNvSpPr/>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="' // itoa(id) // '" name="' // xml_escape(name) // '"/>' // &
+            merge('<p:cNvSpPr txBox="1"/>', '<p:cNvSpPr/>          ', spec%text_box) // &
             '<p:nvPr/></p:nvSpPr><p:spPr>' // sh_xfrm(x, y, cx, cy, spec%rotation, .false., .false.) // &
             '<a:prstGeom prst="' // geom // '"><a:avLst/></a:prstGeom>' // sh_fill(spec%fill) // &
-            sh_ln(spec%line, spec%line_w, "") // '</p:spPr>' // SHAPE_STYLE // sh_text_body(spec%text, spec%text_size) // '</p:sp>')], st)
+            sh_ln(spec%line, spec%line_w, "") // '</p:spPr>' // trim(merge(repeat(" ", len(SHAPE_STYLE)), SHAPE_STYLE, &
+            spec%text_box)) // sh_text_body(spec%text, spec%text_size) // '</p:sp>')], st)
     end subroutine pptx_shape_add
 
     module subroutine pptx_shape_set(d, slide, id, spec, st)
@@ -496,7 +500,8 @@ contains
 
     subroutine sh_scene(d, k, tree, slide, skip, a, b, segs, boxes)
         !! The slide's other connectors' segments (all glued ones but
-        !! element `skip`) and the frames of its shapes but a and b.
+        !! element `skip` and those leaving a for another shape or entering
+        !! b from another) and the frames of its shapes but a and b.
         class(pptx_t), intent(in) :: d
         integer, intent(in) :: k, tree, slide, skip, a, b
         real, allocatable, intent(out) :: segs(:, :), boxes(:, :)
@@ -513,6 +518,13 @@ contains
                     if (e0 > 0 .and. e1 > 0) then
                         sa = sh_model(d, slide, nint(num(at(d, k, e0, "id"))))
                         sb = sh_model(d, slide, nint(num(at(d, k, e1, "id"))))
+                        ! connectors fanning out of the same shape to another,
+                        ! or into the same one from another, may share their
+                        ! first or last stretch
+                        if ((sa == a) .neqv. (sb == b)) then
+                            sa = 0
+                            sb = 0
+                        end if
                         if (sa > 0 .and. sb > 0) then
                             pa = sh_site_points(d%shapes(sa))
                             pb = sh_site_points(d%shapes(sb))
