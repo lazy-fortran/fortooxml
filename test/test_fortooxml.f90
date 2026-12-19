@@ -38,7 +38,7 @@ program test_fortooxml
     call check_nary_limits()
     call check_presentation()
     call check_slide_diagram()
-    call check_slide_gradients()
+    call check_slide_fills_math()
     call check_slide_numbers()
     call check_slide_builds()
     call check_slide_table()
@@ -1745,9 +1745,10 @@ contains
             d%shapes(sh)%y == 1371600 .and. d%shapes(sh)%fill == int(z'00FF00'), "a diagram's shape in its frame")
     end subroutine check_slide_diagram
 
-    subroutine check_slide_gradients()
+    subroutine check_slide_fills_math()
         !! A slide with a gradient background, a shape and text filled with
-        !! gradients, and a slide with a picture background.
+        !! gradients and an equation shown apart, and a slide with a picture
+        !! background.
         use fortstd, only: str_to_bytes
         use fortzip, only: zip_writer_t, zip_add, zip_finish
         character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
@@ -1781,7 +1782,10 @@ contains
             '<p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/>' // &
             '</a:xfrm><a:prstGeom prst="rect"/>' // GRAD // '</p:spPr><p:txBody><a:bodyPr/>' // &
             '<a:p><a:r><a:rPr>' // GRAD // '</a:rPr><a:t>Hi</a:t></a:r><a:br><a:rPr sz="1000"/>' // &
-            '</a:br></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
+            '</a:br></a:p><a:p><a14:m xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">' // &
+            '<m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:oMath><m:f>' // &
+            '<m:num><m:r><a:rPr sz="2000"/><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den>' // &
+            '</m:f></m:oMath></m:oMathPara></a14:m></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/slide2.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:bg><p:bgPr>' // &
             '<a:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:bgPr>' // &
             '</p:bg><p:spTree><p:sp useBgFill="1"><p:nvSpPr><p:cNvPr id="2" name="Cover"/><p:cNvSpPr/>' // &
@@ -1812,11 +1816,17 @@ contains
             d%slides(1)%background, "gradient text in its mean colour")
         call check(d%runs(d%paras(d%blocks(d%shapes(sh)%blocks(1))%index)%first_run + 1)%rp%size == 20, &
             "a line break in its own size")
+        call check(size(d%shapes(sh)%blocks) == 2, "a paragraph of an equation")
+        if (size(d%shapes(sh)%blocks) /= 2) return
+        associate (r => d%runs(d%paras(d%blocks(d%shapes(sh)%blocks(2))%index)%first_run))
+            call check(r%kind == RUN_MATH .and. r%display .and. r%math > 0 .and. r%text == "12" .and. &
+                r%rp%size == 40, "an equation shown apart, in its first run's size")
+        end associate
         call check(d%slides(2)%background_image == "ppt/media/sky.png", "a picture background")
         ! shapes with nothing to draw are no shapes of the slide
         call check(size(d%slides(2)%shapes) == 0, &
             "a picture background shows through useBgFill, a see-through gradient is left out")
-    end subroutine check_slide_gradients
+    end subroutine check_slide_fills_math
 
     subroutine check_slide_numbers()
         !! Automatic numbers counted per level as PowerPoint counts them, in

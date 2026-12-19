@@ -17,6 +17,8 @@ module ooxml_pptx
     use ooxml_docx, only: bullet, symbol_unicode
     use ooxml_chart, only: chart_read
     use ooxml_geometry, only: geometry_eval, preset_definition
+    use ooxml_math, only: math_t, math_read, M_TEXT
+    use ooxml_omml, only: omml_list
     implicit none
     private
     public :: pptx_t, pptx_open, pptx_open_file
@@ -95,6 +97,7 @@ module ooxml_pptx
         type(xpart_t), allocatable :: parts(:)
         integer :: n_parts = 0
         integer :: theme_part = 0
+        type(math_t) :: omml                ! the equations' Office Math trees
         ! the master's colour map: the theme slots tx1, bg1, tx2, bg2 stand for
         character(len=8) :: clr_map(4) = [character(8) :: "dk1", "lt1", "dk2", "lt2"]
         integer :: slide_number = 0
@@ -1244,6 +1247,22 @@ contains
         end function see_through
     end function gradient_of
 
+    recursive function math_plain(mt, k) result(t)
+        !! The plain text of node k of an equation tree.
+        type(math_t), intent(in) :: mt
+        integer, intent(in) :: k
+        character(len=:), allocatable :: t
+        integer :: j
+        t = ""
+        if (mt%nodes(k)%kind == M_TEXT) then
+            t = mt%nodes(k)%text
+            return
+        end if
+        do j = 1, size(mt%nodes(k)%kids)
+            t = t // math_plain(mt, mt%nodes(k)%kids(j))
+        end do
+    end function math_plain
+
     integer function mean_colour(cs) result(c)
         !! The channel-wise mean of colours.
         integer, intent(in) :: cs(:)
@@ -2354,6 +2373,9 @@ contains
                                         rp%size = max(2, nint(rp%size * s%font_scale))
                                 end if
                                 r = doc_add_run(d, RUN_BREAK, "", rp)
+                            case ("m")
+                                ! an equation (a14:m): each m:oMath of it a math run
+                                call slide_math(c)
                             end select
                         end if
                         c = d%parts(k)%xml%nodes(c)%next
@@ -2365,6 +2387,58 @@ contains
             p = d%parts(k)%xml%nodes(p)%next
         end do
     contains
+        subroutine slide_math(m)
+            !! The equations of a14:m m as math runs in the size of their first
+            !! run, shown apart (display) in an m:oMathPara.
+            integer, intent(in) :: m
+            integer :: e, j, u, root, rpr, om
+            type(rprops_t) :: q
+            logical :: display, inside
+            e = d%parts(k)%xml%nodes(m)%first
+            do while (e > 0)
+                if (d%parts(k)%xml%nodes(e)%kind == XML_ELEMENT) exit
+                e = d%parts(k)%xml%nodes(e)%next
+            end do
+            if (e <= 0) return
+            display = xml_local(d%parts(k)%xml, e) == "oMathPara"
+            ! the first a:rPr inside the equation
+            q = lv%rp
+            rpr = 0
+            do j = e + 1, size(d%parts(k)%xml%nodes)
+                inside = .false.
+                u = d%parts(k)%xml%nodes(j)%parent
+                do while (u > 0 .and. .not. inside)
+                    inside = u == e
+                    u = d%parts(k)%xml%nodes(u)%parent
+                end do
+                if (.not. inside) exit
+                if (d%parts(k)%xml%nodes(j)%kind /= XML_ELEMENT) cycle
+                if (xml_local(d%parts(k)%xml, j) == "rPr") then
+                    rpr = j
+                    exit
+                end if
+            end do
+            if (rpr > 0) then
+                call read_rpr(d, k, rpr, q)
+                if (xml_has_attr(d%parts(k)%xml, rpr, "sz")) q%size = max(2, nint(q%size * s%font_scale))
+            end if
+            om = e
+            if (display) om = d%parts(k)%xml%nodes(e)%first
+            do while (om > 0)
+                if (d%parts(k)%xml%nodes(om)%kind == XML_ELEMENT .and. &
+                    xml_local(d%parts(k)%xml, om) == "oMath") then
+                    root = math_read(d%omml, d%parts(k)%xml, om)
+                    r = doc_add_run(d, RUN_MATH, math_plain(d%omml, root), q)
+                    d%runs(r)%math = omml_list(d%omml, root, d%math)
+                    d%runs(r)%display = display
+                    d%runs(r)%part = k
+                    d%runs(r)%node = om
+                end if
+                if (.not. display) exit
+                om = d%parts(k)%xml%nodes(om)%next
+            end do
+        end subroutine slide_math
+
         logical function has_text(p)
             integer, intent(in) :: p
             integer :: e
@@ -2372,7 +2446,8 @@ contains
             e = d%parts(k)%xml%nodes(p)%first
             do while (e > 0)
                 if (d%parts(k)%xml%nodes(e)%kind == XML_ELEMENT) then
-                    if (xml_local(d%parts(k)%xml, e) == "r" .or. xml_local(d%parts(k)%xml, e) == "fld") then
+                    if (xml_local(d%parts(k)%xml, e) == "r" .or. xml_local(d%parts(k)%xml, e) == "fld" .or. &
+                        xml_local(d%parts(k)%xml, e) == "m") then
                         if (len(xml_content(d%parts(k)%xml, e)) > 0) has_text = .true.
                     end if
                 end if
