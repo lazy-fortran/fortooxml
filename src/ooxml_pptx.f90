@@ -700,6 +700,29 @@ contains
         end do
     end function color_of
 
+    integer function alpha_of(d, k, node) result(a)
+        !! The opacity of a fill element or colour element, in thousandths
+        !! of a percent (a:alpha, 100000 opaque).
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, node
+        integer :: e, m
+        a = 100000
+        if (node <= 0) return
+        select case (xml_local(d%parts(k)%xml, node))
+        case ("srgbClr", "sysClr", "schemeClr", "prstClr", "scrgbClr", "hslClr")
+            e = node
+        case default
+            e = d%parts(k)%xml%nodes(node)%first
+            do while (e > 0)
+                if (d%parts(k)%xml%nodes(e)%kind == XML_ELEMENT) exit
+                e = d%parts(k)%xml%nodes(e)%next
+            end do
+        end select
+        if (e <= 0) return
+        m = child(d, k, e, "alpha")
+        if (m > 0) a = max(0, min(100000, int(num(at(d, k, m, "val")))))
+    end function alpha_of
+
     integer function linear(c, t, tint) result(r)
         !! A tint towards white (c' = 1 - (1 - c) t) or a shade towards black
         !! (c' = c t), each channel in linear light.
@@ -1227,21 +1250,17 @@ contains
         integer, intent(in) :: k, gf, ph
         type(gradient_t) :: g
         integer :: lst, e, j, c
+        integer, allocatable :: stop_alphas(:)
         real :: p
-        allocate (g%colours(0), g%at(0))
+        allocate (g%colours(0), g%at(0), stop_alphas(0))
         lst = child(d, k, gf, "gsLst")
         if (lst <= 0) return
         e = d%parts(k)%xml%nodes(lst)%first
         do while (e > 0)
             if (d%parts(k)%xml%nodes(e)%kind == XML_ELEMENT) then
                 if (xml_local(d%parts(k)%xml, e) == "gs") then
-                    ! a see-through stop: not drawn until shapes have opacity
-                    if (see_through(e)) then
-                        deallocate (g%colours, g%at)
-                        allocate (g%colours(0), g%at(0))
-                        return
-                    end if
                     g%colours = [g%colours, color_of(d, k, e, ph)]
+                    stop_alphas = [stop_alphas, alpha_of(d, k, e)]
                     g%at = [g%at, real(num(at(d, k, e, "pos"))) / 100000.0]
                 end if
             end if
@@ -1254,9 +1273,11 @@ contains
                 if (g%at(e - 1) <= g%at(e)) exit
                 p = g%at(e); g%at(e) = g%at(e - 1); g%at(e - 1) = p
                 c = g%colours(e); g%colours(e) = g%colours(e - 1); g%colours(e - 1) = c
+                c = stop_alphas(e); stop_alphas(e) = stop_alphas(e - 1); stop_alphas(e - 1) = c
                 e = e - 1
             end do
         end do
+        if (any(stop_alphas < 100000)) g%alphas = stop_alphas
         e = child(d, k, gf, "lin")
         if (e > 0) then
             g%angle = real(num(at(d, k, e, "ang"))) / 60000.0
@@ -1270,22 +1291,6 @@ contains
             if (j > 0) g%centre = [(1.0 + real(num(at(d, k, j, "l")) - num(at(d, k, j, "r"))) / 100000.0) / 2, &
                 (1.0 + real(num(at(d, k, j, "t")) - num(at(d, k, j, "b"))) / 100000.0) / 2]
         end if
-    contains
-        logical function see_through(gs)
-            !! Whether the stop's colour has an alpha below 100 %.
-            integer, intent(in) :: gs
-            integer :: c, m
-            see_through = .false.
-            c = d%parts(k)%xml%nodes(gs)%first
-            do while (c > 0)
-                if (d%parts(k)%xml%nodes(c)%kind == XML_ELEMENT) then
-                    m = child(d, k, c, "alpha")
-                    if (m > 0) see_through = num(at(d, k, m, "val")) < 100000
-                    return
-                end if
-                c = d%parts(k)%xml%nodes(c)%next
-            end do
-        end function see_through
     end function gradient_of
 
     recursive function math_plain(mt, k) result(t)
@@ -2124,7 +2129,10 @@ contains
         end if
         s%fill = -1
         f = child(d, k, spr, "solidFill")
-        if (f > 0) s%fill = color_of(d, k, f)
+        if (f > 0) then
+            s%fill = color_of(d, k, f)
+            s%fill_alpha = alpha_of(d, k, f)
+        end if
         if (f == 0) then
             f = child(d, k, spr, "gradFill")
             if (f > 0) then
@@ -2137,10 +2145,12 @@ contains
             if (lsp > 0) then
                 f = path(d, layout, lsp, [character(10) :: "spPr", "solidFill"])
                 if (f > 0) s%fill = color_of(d, layout, f)
+                if (f > 0) s%fill_alpha = alpha_of(d, layout, f)
             end if
             if (f == 0 .and. msp > 0) then
                 f = path(d, master, msp, [character(10) :: "spPr", "solidFill"])
                 if (f > 0) s%fill = color_of(d, master, f)
+                if (f > 0) s%fill_alpha = alpha_of(d, master, f)
             end if
         end if
         if (f == 0 .and. any(at(d, k, sp, "useBgFill") == ["1   ", "true"])) then
