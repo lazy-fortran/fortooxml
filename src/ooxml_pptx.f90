@@ -1987,7 +1987,8 @@ contains
                     if (lv%rp%size == UNSET) lv%rp%size = 36
                     if (len_trim(lv%rp%font) == 0) lv%rp%font = d%minor_font
                     lv%rp%size = max(2, nint(lv%rp%size * s%font_scale))
-                    call finish(lv, lv%rp%size, s%line_reduction)
+                    ! spacing in lines of the paragraph's own text
+                    call finish(lv, first_size(p), s%line_reduction)
                     call note_font(d, trim(lv%rp%font))
                     para = doc_add_para(d, lv%pp, lv%rp)
                     d%paras(para)%part = k
@@ -2076,6 +2077,23 @@ contains
                 e = d%parts(k)%xml%nodes(e)%next
             end do
         end function has_text
+        integer function first_size(p) result(sz)
+            !! The size of paragraph p's text: its first run's, else its
+            !! mark's (a:endParaRPr), else its level's.
+            integer, intent(in) :: p
+            integer :: r, rpr
+            type(rprops_t) :: q
+            sz = lv%rp%size
+            r = child(d, k, p, "r")
+            rpr = 0
+            if (r > 0) rpr = child(d, k, r, "rPr")
+            if (r == 0) rpr = child(d, k, p, "endParaRPr")
+            if (rpr <= 0) return
+            if (.not. xml_has_attr(d%parts(k)%xml, rpr, "sz")) return
+            q = lv%rp
+            call read_rpr(d, k, rpr, q)
+            sz = max(2, nint(q%size * s%font_scale))
+        end function first_size
     end subroutine paragraphs
 
     subroutine finish(lv, size, reduction)
@@ -2085,7 +2103,7 @@ contains
         integer, intent(in) :: size
         real, intent(in) :: reduction
         real :: pct
-        ! percent of the line (1.2 times the size) in twips
+        ! percent of the line (1.2 times the paragraph's size) in twips
         if (lv%pp%space_before /= UNSET .and. lv%pp%space_before < 0) &
             lv%pp%space_before = nint(-lv%pp%space_before / 100.0 * 1.2 * size * 10)
         if (lv%pp%space_after /= UNSET .and. lv%pp%space_after < 0) &
