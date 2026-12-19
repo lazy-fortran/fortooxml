@@ -2314,6 +2314,11 @@ contains
         call d%shape_connect(1, a, b, spec, j, st)
         call check(st%ok() .and. index(slide_xml(d), '<a:prstDash val="dash"/>') > 0, "a dashed connector written")
         if (st%ok()) call check(d%shapes(shape_by_id(d, j))%dash == "dash", "and read")
+        spec = shape_spec_t()
+        spec%dash = "sysDot"
+        call d%shape_set(1, j, spec, st)
+        call check(st%ok() .and. d%shapes(shape_by_id(d, j))%dash == "sysDot" .and. &
+            count_of(slide_xml(d), "prstDash") == 1, "its dash changed in place")
         call d%shape_delete(1, a, st)
         call check(st%ok() .and. shape_by_id(d, a) == 0 .and. shape_by_id(d, b) > 0, "the box deleted")
         call d%save("build/slide_shapes.pptx", st)
