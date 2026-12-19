@@ -39,6 +39,7 @@ program test_fortooxml
     call check_presentation()
     call check_slide_diagram()
     call check_slide_numbers()
+    call check_slide_builds()
     call check_workbook()
     call check_chart()
     call check_helpy()
@@ -1791,6 +1792,90 @@ contains
             "a number in its first run's weight and size")
         call check(d%shapes(sh)%anchor == ANCHOR_TOP, "a placeholder anchored as the master's of its type")
     end subroutine check_slide_numbers
+
+    subroutine check_slide_builds()
+        !! A slide's main sequence of three clicks: a shape appears on the
+        !! first, a text's first paragraph on the second, its other two on
+        !! the third, together with the first shape's exit.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d
+        type(status_t) :: st
+        integer :: box, text, b, q(3)
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>' // &
+            '<a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/>' // &
+            '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></p:spPr></p:sp>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Text"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>' // &
+            '<a:off x="0" y="914400"/><a:ext cx="4572000" cy="2743200"/></a:xfrm></p:spPr><p:txBody>' // &
+            '<a:bodyPr/><a:p><a:r><a:t>one</a:t></a:r></a:p><a:p><a:r><a:t>two</a:t></a:r></a:p>' // &
+            '<a:p><a:r><a:t>three</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld><p:timing><p:tnLst>' // &
+            '<p:par><p:cTn id="1" nodeType="tmRoot"><p:childTnLst><p:seq><p:cTn id="2" nodeType="mainSeq">' // &
+            '<p:childTnLst>' // timing_click(3, "entr", "clickEffect", 2, "") // timing_click(10, "entr", "clickEffect", 3, &
+            '<p:txEl><p:pRg st="0" end="0"/></p:txEl>') // '<p:par><p:cTn id="20"><p:childTnLst><p:par>' // &
+            '<p:cTn id="21"><p:childTnLst>' // timing_effect(22, "entr", "clickEffect", 3, '<p:txEl><p:pRg st="1" ' // &
+            'end="2"/></p:txEl>') // timing_effect(23, "exit", "withEffect", 2, "") // '</p:childTnLst></p:cTn>' // &
+            '</p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn>' // &
+            '</p:par></p:tnLst></p:timing></p:sld>'))
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        call check(st%ok(), "a slide with builds opens")
+        if (.not. st%ok()) return
+        call check(d%slides(1)%steps == 3, "three clicks")
+        box = d%slides(1)%shapes(1)
+        text = d%slides(1)%shapes(2)
+        call check(d%shapes(box)%id == 2 .and. d%shapes(box)%appear == 1 .and. d%shapes(box)%leave == 3, &
+            "a shape shown on the first click and removed on the third")
+        do b = 1, 3
+            q(b) = d%blocks(d%shapes(text)%blocks(b))%index
+        end do
+        call check(d%shapes(text)%appear == 0 .and. all(d%paras(q)%appear == [2, 3, 3]), &
+            "paragraphs shown by their ranges")
+    end subroutine check_slide_builds
+
+    function timing_click(id, cls, node, spid, range) result(x)
+        !! One click's group of a single effect.
+        integer, intent(in) :: id, spid
+        character(*), intent(in) :: cls, node, range
+        character(len=:), allocatable :: x
+        x = '<p:par><p:cTn id="' // timing_num(100 + id) // '" fill="hold"><p:childTnLst><p:par><p:cTn id="' // &
+            timing_num(200 + id) // '"><p:childTnLst>' // timing_effect(id, cls, node, spid, range) // &
+            '</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>'
+    end function timing_click
+    function timing_effect(id, cls, node, spid, range) result(x)
+        integer, intent(in) :: id, spid
+        character(*), intent(in) :: cls, node, range
+        character(len=:), allocatable :: x
+        x = '<p:par><p:cTn id="' // timing_num(id) // '" presetID="1" presetClass="' // cls // '" nodeType="' // &
+            node // '"><p:childTnLst><p:set><p:cBhvr><p:cTn id="' // timing_num(300 + id) // '"/><p:tgtEl>' // &
+            '<p:spTgt spid="' // timing_num(spid) // '">' // range // '</p:spTgt></p:tgtEl></p:cBhvr></p:set>' // &
+            '</p:childTnLst></p:cTn></p:par>'
+    end function timing_effect
+    function timing_num(n) result(s)
+        integer, intent(in) :: n
+        character(len=:), allocatable :: s
+        character(len=12) :: t
+        write (t, '(i0)') n
+        s = trim(t)
+    end function timing_num
 
     subroutine check_workbook()
         !! Excel's number formats on known values, and a workbook of one sheet
