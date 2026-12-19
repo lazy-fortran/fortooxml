@@ -42,6 +42,8 @@ program test_fortooxml
     call check_slide_builds()
     call check_slide_table()
     call check_slide_edits()
+    call check_geometry()
+    call check_slide_geometry()
     call check_workbook()
     call check_chart()
     call check_helpy()
@@ -2040,6 +2042,121 @@ contains
         call check(st%ok() .and. doc_para_text(back, 1) == "Hello world & co" .and. label_of(back, 1) == "1." &
             .and. back%paras(1)%pp%align == ALIGN_CENTER, "the edited deck saved and read back")
     end subroutine check_slide_edits
+
+    subroutine check_geometry()
+        !! Preset geometries evaluated: an ellipse of 2 by 1 inch through its
+        !! four extreme points, the midpoints of its Béziers on the ellipse
+        !! within 0.03 % of its size, its text box the inscribed rectangle;
+        !! a rounded rectangle at full adjust a stadium; an unknown preset
+        !! nothing.
+        use ooxml_geometry, only: geometry_eval, preset_definition
+        use fortdoc, only: geom_path_t, PATH_MOVE, PATH_CUBIC, PATH_CLOSE
+        type(geom_path_t), allocatable :: paths(:)
+        integer(int64) :: box(4)
+        real, allocatable :: sites(:, :)
+        character(len=32) :: none(0)
+        real :: worst, x, y, t
+        integer :: j, q
+        real, parameter :: A = 914400.0, B = 457200.0
+        call geometry_eval(preset_definition("ellipse"), 1828800_int64, 914400_int64, none, none, paths, box, sites)
+        call check(size(paths) == 1, "an ellipse is one path")
+        if (size(paths) /= 1) return
+        call check(paths(1)%ops(1) == PATH_MOVE .and. all(abs(paths(1)%pts(:, 1) - [0.0, B]) < 1.0) .and. &
+            count(paths(1)%ops == PATH_CUBIC) == 4 .and. paths(1)%ops(size(paths(1)%ops)) == PATH_CLOSE, &
+            "from its left end in four quarter arcs, closed")
+        worst = 0
+        q = 2
+        do j = 2, size(paths(1)%ops)
+            if (paths(1)%ops(j) /= PATH_CUBIC) cycle
+            ! the curve at t = 1/2 from its start, controls and end
+            associate (p0 => paths(1)%pts(:, q - 1), p1 => paths(1)%pts(:, q), p2 => paths(1)%pts(:, q + 1), &
+                p3 => paths(1)%pts(:, q + 2))
+                t = 0.5
+                x = (p0(1) + 3 * p1(1) + 3 * p2(1) + p3(1)) / 8
+                y = (p0(2) + 3 * p1(2) + 3 * p2(2) + p3(2)) / 8
+                worst = max(worst, abs(sqrt(((x - A) / A)**2 + ((y - B) / B)**2) - 1), &
+                    abs(sqrt(((p3(1) - A) / A)**2 + ((p3(2) - B) / B)**2) - 1))
+            end associate
+            q = q + 3
+        end do
+        call check(worst < 3.0e-4, "its curves on the ellipse")
+        call check(all(abs(box - nint([A - A / sqrt(2.0), B - B / sqrt(2.0), A + A / sqrt(2.0), &
+            B + B / sqrt(2.0)], int64)) <= 2) .and. size(sites, 2) == 8, &
+            "its text in the inscribed rectangle, eight connection sites")
+        call geometry_eval(preset_definition("roundRect"), 1828800_int64, 914400_int64, ["adj"], ["val 50000"], &
+            paths, box, sites)
+        call check(size(paths) == 1, "a rounded rectangle")
+        if (size(paths) == 1) call check(minval(paths(1)%pts(2, :)) > -1.0 .and. &
+            any(abs(paths(1)%pts(1, :) - B) < 1.0 .and. abs(paths(1)%pts(2, :)) < 1.0), &
+            "at full adjust its corners of the short side's half")
+        call check(len(preset_definition("noSuchShape")) == 0, "no definition for an unknown preset")
+    end subroutine check_geometry
+
+    subroutine check_slide_geometry()
+        !! Shapes read with their geometry: a preset ellipse with paths, a
+        !! rectangle without, and a custom triangle in its path's own units
+        !! scaled to the frame.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        use fortdoc, only: PATH_LINE
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        character(*), parameter :: XF = '<a:xfrm><a:off x="0" y="0"/><a:ext cx="1000000" cy="500000"/></a:xfrm>'
+        character(*), parameter :: RED = '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d
+        type(status_t) :: st
+        integer :: j, ell, box, tri
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="2" name="E"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>' // XF // &
+            '<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>' // RED // '</p:spPr></p:sp>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="3" name="R"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>' // XF // &
+            '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>' // RED // '</p:spPr></p:sp>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="4" name="T"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>' // XF // &
+            '<a:custGeom><a:avLst/><a:gdLst/><a:rect l="l" t="t" r="r" b="b"/><a:pathLst><a:path w="100" ' // &
+            'h="100"><a:moveTo><a:pt x="50" y="0"/></a:moveTo><a:lnTo><a:pt x="100" y="100"/></a:lnTo>' // &
+            '<a:lnTo><a:pt x="0" y="100"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>' // RED // '</p:spPr></p:sp>' // &
+            '</p:spTree></p:cSld></p:sld>'))
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        call check(st%ok(), "a slide of geometries opens")
+        if (.not. st%ok()) return
+        ell = 0
+        box = 0
+        tri = 0
+        do j = 1, d%n_shapes
+            if (d%shapes(j)%id == 2) ell = j
+            if (d%shapes(j)%id == 3) box = j
+            if (d%shapes(j)%id == 4) tri = j
+        end do
+        call check(ell > 0 .and. box > 0 .and. tri > 0, "its three shapes")
+        if (ell == 0 .or. box == 0 .or. tri == 0) return
+        call check(allocated(d%shapes(ell)%paths), "the ellipse with its outline")
+        if (allocated(d%shapes(ell)%paths)) call check(size(d%shapes(ell)%paths) == 1, "of one path")
+        call check(.not. allocated(d%shapes(box)%paths), "the rectangle without paths")
+        call check(allocated(d%shapes(tri)%paths), "the custom triangle with its outline")
+        if (.not. allocated(d%shapes(tri)%paths)) return
+        associate (p => d%shapes(tri)%paths(1))
+            call check(size(p%ops) == 4 .and. p%ops(2) == PATH_LINE .and. all(abs(p%pts(:, 1) - [500000.0, 0.0]) < &
+                1.0) .and. all(abs(p%pts(:, 2) - [1000000.0, 500000.0]) < 1.0), &
+                "its corners scaled from its path's 100 units to the frame")
+        end associate
+    end subroutine check_slide_geometry
 
     function label_of(d, q) result(s)
         !! Paragraph q's list label, "" without one.
