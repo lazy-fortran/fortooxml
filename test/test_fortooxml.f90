@@ -2238,13 +2238,15 @@ contains
         call pptx_open(bytes, d, st)
         call check(st%ok(), "an empty slide opens")
         if (.not. st%ok()) return
-        spec = shape_spec_t(x=IN, y=IN, cx=2 * IN, cy=IN, fill="4472C4", text_size=12.0)
+        spec = shape_spec_t(x=IN, y=IN, cx=2 * IN, cy=IN, fill="4472C4", text_size=12.0, text_color="FFFF00")
         spec%text = "Start"
         call d%shape_add(1, spec, a, st)
         call check(st%ok() .and. a == 2, "a box added as shape 2")
         j = shape_by_id(d, a)
         if (j > 0) call check(d%runs(d%paras(d%blocks(d%shapes(j)%blocks(1))%index)%first_run)%rp%size == 24, &
             "its text at the size asked for")
+        if (j > 0) call check(d%runs(d%paras(d%blocks(d%shapes(j)%blocks(1))%index)%first_run)%rp%color == &
+            int(z'FFFF00'), "and in the colour asked for")
         spec = shape_spec_t(x=5 * IN, y=IN, cx=2 * IN, cy=IN, fill="4472C4")
         spec%geometry = "ellipse"
         call d%shape_add(1, spec, b, st)
@@ -2256,6 +2258,8 @@ contains
         call check(st%ok() .and. c == 4, "an elbow connector between them as shape 4")
         j = shape_by_id(d, c)
         call check(j > 0, "the connector in the model")
+        if (j > 0) call check(d%shapes(j)%glued_from == a .and. d%shapes(j)%glued_to == b, &
+            "glued to the box and the ellipse")
         if (j == 0) return
         ! from the box's right side (3, 1.5) in to the ellipse's left (5, 1.5)
         call check(abs(d%shapes(j)%x - 3 * IN) < 2 .and. abs(d%shapes(j)%cx - 2 * IN) < 2 .and. d%shapes(j)%cy < 2 &

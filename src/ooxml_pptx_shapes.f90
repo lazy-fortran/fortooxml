@@ -63,7 +63,7 @@ contains
             '<p:nvPr/></p:nvSpPr><p:spPr>' // sh_xfrm(x, y, cx, cy, spec%rotation, .false., .false.) // &
             '<a:prstGeom prst="' // geom // '"><a:avLst/></a:prstGeom>' // sh_fill(spec%fill) // &
             sh_ln(spec%line, spec%line_w, "") // '</p:spPr>' // trim(merge(repeat(" ", len(SHAPE_STYLE)), SHAPE_STYLE, &
-            spec%text_box)) // sh_text_body(spec%text, spec%text_size) // '</p:sp>')], st)
+            spec%text_box)) // sh_text_body(spec%text, spec%text_size, spec%text_color) // '</p:sp>')], st)
     end subroutine pptx_shape_add
 
     module subroutine pptx_shape_set(d, slide, id, spec, st)
@@ -157,10 +157,10 @@ contains
             n = child(d, k, el, "txBody")
             if (n > 0) then
                 p = [p, sh_patch(d%parts(k)%xml%nodes(n)%open_lo, d%parts(k)%xml%nodes(n)%close_hi, &
-                    sh_text_body(spec%text, spec%text_size))]
+                    sh_text_body(spec%text, spec%text_size, spec%text_color))]
             else
                 p = [p, sh_patch(d%parts(k)%xml%nodes(el)%close_lo, d%parts(k)%xml%nodes(el)%close_lo - 1, &
-                    sh_text_body(spec%text, spec%text_size))]
+                    sh_text_body(spec%text, spec%text_size, spec%text_color))]
             end if
         end if
         if (size(p) == 0) then
@@ -1048,16 +1048,23 @@ contains
         s = s // ">" // sh_fill(c) // ends // "</a:ln>"
     end function sh_ln
 
-    function sh_text_body(text, size) result(s)
+    function sh_text_body(text, size, colour) result(s)
         !! A shape's text, centred as PowerPoint centres a new shape's, a
-        !! paragraph per line, at `size` points (the theme's for 0).
-        character(len=:), allocatable, intent(in) :: text
+        !! paragraph per line, at `size` points (the theme's for 0), in
+        !! `colour` if given.
+        character(len=:), allocatable, intent(in) :: text, colour
         real, intent(in) :: size
-        character(len=:), allocatable :: s, t, rpr
+        character(len=:), allocatable :: s, t, rpr, attrs, fill
         integer :: a, b
         s = '<p:txBody><a:bodyPr rtlCol="0" anchor="ctr"/><a:lstStyle/>'
-        rpr = '<a:rPr lang="en-US" dirty="0"/>'
-        if (size > 0.0) rpr = '<a:rPr lang="en-US" sz="' // itoa(nint(size * 100)) // '" dirty="0"/>'
+        attrs = ' lang="en-US" dirty="0"'
+        if (size > 0.0) attrs = ' lang="en-US" sz="' // itoa(nint(size * 100)) // '" dirty="0"'
+        fill = sh_fill(colour)
+        if (len(fill) > 0) then
+            rpr = '<a:rPr' // attrs // '>' // fill // '</a:rPr>'
+        else
+            rpr = '<a:rPr' // attrs // '/>'
+        end if
         t = ""
         if (allocated(text)) t = text
         a = 1
@@ -1070,7 +1077,7 @@ contains
             end if
             s = s // '<a:p><a:pPr algn="ctr"/>'
             if (b > a) s = s // '<a:r>' // rpr // '<a:t>' // xml_escape(t(a:b - 1)) // '</a:t></a:r>'
-            s = s // '<a:endParaRPr' // rpr(7:) // '</a:p>'
+            s = s // '<a:endParaRPr' // attrs // '/></a:p>'
             a = b + 1
             if (a > len(t)) exit
         end do

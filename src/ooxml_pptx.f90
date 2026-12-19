@@ -69,8 +69,10 @@ module ooxml_pptx
         integer(int64) :: line_w = SHAPE_UNSET
         real :: rotation = -1.0e30
         character(len=:), allocatable :: geometry, fill, line, text, name
-        ! its text's size in points, else the theme's
+        ! its text's size in points, else the theme's, and its colour
+        ! (RRGGBB or a theme colour), else the style's
         real :: text_size = 0.0
+        character(len=:), allocatable :: text_color
         ! a text box as PowerPoint inserts one: no style, the theme's text
         ! colour, no fill or outline unless given
         logical :: text_box = .false.
@@ -1997,6 +1999,13 @@ contains
             if (size(s%blocks) == 0) return
         end if
         call nv_props(d, k, sp, s%id, s%name)
+        ! a connector's glued ends
+        if (xml_local(d%parts(k)%xml, sp) == "cxnSp") then
+            f = path(d, k, sp, [character(10) :: "nvCxnSpPr", "cNvCxnSpPr", "stCxn"])
+            if (f > 0) s%glued_from = nint(num(at(d, k, f, "id")))
+            f = path(d, k, sp, [character(10) :: "nvCxnSpPr", "cNvCxnSpPr", "endCxn"])
+            if (f > 0) s%glued_to = nint(num(at(d, k, f, "id")))
+        end if
         n = doc_add_shape(d, s)
     contains
         subroutine line_end(e, kind, w, length)
