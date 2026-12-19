@@ -2338,6 +2338,8 @@ contains
         q = d%blocks(d%shapes(box)%blocks(1))%index
         call check(d%runs(d%paras(q)%first_run)%rp%size == 36, "a plain shape's text in the default 18 pt")
         call check(d%shapes(arrow)%line == int(z'FF0000'), "an arrowhead-only outline in the style's colour")
+        call check(d%shapes(arrow)%tail == "triangle" .and. d%shapes(arrow)%head == "" .and. &
+            d%shapes(arrow)%tail_w == "med", "its arrowhead at its end")
     end subroutine check_plain_shape_style
 
     integer function shape_by_id(e, id) result(k)
