@@ -1352,6 +1352,9 @@ contains
                 case ("graphicFrame")
                     sh = chart_frame(d, k, c, tf)
                     if (sh == 0) sh = table_frame(d, k, c, tf, defaults)
+                    ! an embedded object: the picture of it PowerPoint keeps
+                    x = path(d, k, c, [character(12) :: "graphic", "graphicData", "oleObj", "pic"])
+                    if (sh == 0 .and. x > 0) sh = shape(d, k, x, layout, master, defaults, tf)
                     if (sh > 0) then
                         list = [list, sh]
                     else
@@ -1926,7 +1929,8 @@ contains
     integer function alternative(d, k, ac) result(x)
         !! The child of mc:AlternateContent ac whose shapes are read: the
         !! first mc:Choice whose first element is a shape, group, connector,
-        !! picture or graphic frame, else mc:Fallback.
+        !! picture or graphic frame (an embedded object's only with its
+        !! picture), else mc:Fallback.
         type(pptx_t), intent(in) :: d
         integer, intent(in) :: k, ac
         integer :: c, e
@@ -1943,9 +1947,17 @@ contains
                     end do
                     if (x == 0 .and. e > 0) then
                         select case (xml_local(d%parts(k)%xml, e))
-                        case ("sp", "cxnSp", "pic", "grpSp", "graphicFrame")
+                        case ("sp", "cxnSp", "pic", "grpSp")
                             x = c
                             return
+                        case ("graphicFrame")
+                            ! an embedded object without its picture: the
+                            ! fallback has it
+                            if (path(d, k, e, [character(12) :: "graphic", "graphicData", "oleObj"]) == 0 .or. &
+                                path(d, k, e, [character(12) :: "graphic", "graphicData", "oleObj", "pic"]) > 0) then
+                                x = c
+                                return
+                            end if
                         end select
                     end if
                 case ("Fallback")
