@@ -300,11 +300,13 @@ contains
     end function prop
 
     function run_text(x, r) result(s)
-        !! The m:t text of a math run.
+        !! The m:t text of a math run, without the invisible operators
+        !! (U+2061 to U+2064: function application, times, separator, plus)
+        !! that only mark structure.
         type(xml_doc_t), intent(in) :: x
         integer, intent(in) :: r
-        character(len=:), allocatable :: s
-        integer :: c
+        character(len=:), allocatable :: s, t
+        integer :: c, j
         s = ""
         c = x%nodes(r)%first
         do while (c > 0)
@@ -313,6 +315,20 @@ contains
             end if
             c = x%nodes(c)%next
         end do
+        t = ""
+        j = 1
+        do while (j <= len(s))
+            if (j + 2 <= len(s)) then
+                if (s(j:j + 1) == achar(226) // achar(129) .and. iachar(s(j + 2:j + 2)) >= 161 .and. &
+                    iachar(s(j + 2:j + 2)) <= 164) then
+                    j = j + 3
+                    cycle
+                end if
+            end if
+            t = t // s(j:j)
+            j = j + 1
+        end do
+        s = t
     end function run_text
 
 end module ooxml_math
