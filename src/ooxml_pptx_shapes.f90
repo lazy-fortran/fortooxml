@@ -211,6 +211,7 @@ contains
         type(status_t), intent(out) :: st
         integer :: k, tree, a, b, ia, ib
         character(len=:), allocatable :: route, name
+        real, allocatable :: segs(:, :), boxes(:, :)
         id = 0
         if (.not. sh_slide_ok(d, slide, k, tree, st)) return
         a = sh_model(d, slide, from)
@@ -226,7 +227,20 @@ contains
             st = status_fail(STD_ERR_ARGUMENT, "a connector is straight, elbow or curved, not " // route)
             return
         end if
-        call sh_sites(d%shapes(a), d%shapes(b), ia, ib)
+        call sh_scene(d, k, tree, slide, 0, a, b, segs, boxes)
+        if (allocated(spec%from_side) .and. allocated(spec%to_side)) then
+            call sh_sites(d%shapes(a), d%shapes(b), route, sh_busy(d, k, tree, from, 0), sh_busy(d, k, tree, to, 0), &
+                segs, boxes, ia, ib, side_a=spec%from_side, side_b=spec%to_side)
+        else if (allocated(spec%from_side)) then
+            call sh_sites(d%shapes(a), d%shapes(b), route, sh_busy(d, k, tree, from, 0), sh_busy(d, k, tree, to, 0), &
+                segs, boxes, ia, ib, side_a=spec%from_side)
+        else if (allocated(spec%to_side)) then
+            call sh_sites(d%shapes(a), d%shapes(b), route, sh_busy(d, k, tree, from, 0), sh_busy(d, k, tree, to, 0), &
+                segs, boxes, ia, ib, side_b=spec%to_side)
+        else
+            call sh_sites(d%shapes(a), d%shapes(b), route, sh_busy(d, k, tree, from, 0), sh_busy(d, k, tree, to, 0), &
+                segs, boxes, ia, ib)
+        end if
         id = sh_next_id(d, k)
         name = "Connector " // itoa(id - 1)
         if (allocated(spec%name)) name = spec%name
@@ -250,6 +264,7 @@ contains
         integer :: k, tree, c, s0, s1, a, b, ia, ib, sp, xf, g
         type(xml_patch_t), allocatable :: p(:)
         character(len=:), allocatable :: route
+        real, allocatable :: segs(:, :), boxes(:, :)
         st = status_t()
         if (.not. sh_slide_ok(d, slide, k, tree, st)) return
         allocate (p(0))
@@ -270,7 +285,10 @@ contains
                                 route = "straight"
                                 if (index(at(d, k, g, "prst"), "bent") == 1) route = "elbow"
                                 if (index(at(d, k, g, "prst"), "curved") == 1) route = "curved"
-                                call sh_sites(d%shapes(a), d%shapes(b), ia, ib)
+                                call sh_scene(d, k, tree, slide, c, a, b, segs, boxes)
+                                call sh_sites(d%shapes(a), d%shapes(b), route, &
+                                    sh_busy(d, k, tree, nint(num(at(d, k, s0, "id"))), c), &
+                                    sh_busy(d, k, tree, nint(num(at(d, k, s1, "id"))), c), segs, boxes, ia, ib)
                                 p = [p, sh_patch(d%parts(k)%xml%nodes(s0)%open_lo, d%parts(k)%xml%nodes(s0)%close_hi, &
                                     '<a:stCxn id="' // at(d, k, s0, "id") // '" idx="' // itoa(ia - 1) // '"/>'), &
                                     sh_patch(d%parts(k)%xml%nodes(s1)%open_lo, d%parts(k)%xml%nodes(s1)%close_hi, &
@@ -287,38 +305,322 @@ contains
         if (size(p) > 0) call sh_commit(d, k, p, st)
     end subroutine sh_reroute
 
-    subroutine sh_sites(a, b, ia, ib)
-        !! The connection sites of shapes a and b that face each other: of
-        !! the pairs whose sites lie on the sides turned to the other shape,
-        !! the closest.
+    subroutine sh_sites(a, b, route, busy_a, busy_b, segs, boxes, ia, ib, side_a, side_b)
+        !! The connection sites of shapes a and b a connector of `route`
+        !! joins: of all pairs, the shortest way that leaves and enters each
+        !! shape across the side its site is on, with the fewest bends for
+        !! an elbow or curve (one where the sides allow it, as from a
+        !! decision's corner down onto the next step), leaving towards the
+        !! other shape, avoiding the diagonal sites of ellipses, sites other
+        !! connectors take, crossing or running along other connectors and
+        !! passing through other shapes.
         type(shape_t), intent(in) :: a, b
+        character(*), intent(in) :: route
+        ! sites (from 1) other connectors already use on a and b
+        integer, intent(in) :: busy_a(:), busy_b(:)
+        ! the other connectors' segments and the other shapes' frames on the
+        ! slide (x1, y1, x2, y2), which a good way neither crosses nor runs
+        ! along or through
+        real, intent(in) :: segs(:, :), boxes(:, :)
         integer, intent(out) :: ia, ib
+        ! the sides asked for, if any
+        character(*), intent(in), optional :: side_a, side_b
         real, allocatable :: sa(:, :), sb(:, :)
-        real :: best, dist, ca(2), cb(2), da(2), db(2)
+        real :: best, cost, d(2), n1(2), n2(2), scale, towards(2)
         integer :: i, j
         sa = sh_site_points(a)
         sb = sh_site_points(b)
-        ca = [real(a%x) + real(a%cx) / 2, real(a%y) + real(a%cy) / 2]
-        cb = [real(b%x) + real(b%cx) / 2, real(b%y) + real(b%cy) / 2]
+        scale = (real(a%cx) + real(a%cy) + real(b%cx) + real(b%cy)) / 4
         ia = 1
         ib = 1
         best = huge(1.0)
         do i = 1, size(sa, 2)
+            n1 = sh_side(a, sa(:, i))
             do j = 1, size(sb, 2)
-                da = sa(:, i) - ca
-                db = sb(:, j) - cb
-                dist = norm2(sa(:, i) - sb(:, j))
-                ! a site turned away from the other shape costs its detour
-                if (dot_product(da, cb - ca) <= 0.0) dist = dist + 2 * norm2(da)
-                if (dot_product(db, ca - cb) <= 0.0) dist = dist + 2 * norm2(db)
-                if (dist < best) then
-                    best = dist
+                n2 = sh_side(b, sb(:, j))
+                d = sb(:, j) - sa(:, i)
+                if (route == "straight") then
+                    cost = norm2(d)
+                    if (dot_product(n1, d) <= 0.0) cost = cost + 10 * scale
+                    if (dot_product(n2, -d) <= 0.0) cost = cost + 10 * scale
+                else
+                    cost = abs(d(1)) + abs(d(2)) + sh_bends(n1, n2, d, scale)
+                end if
+                if (all(n1 == 0.0)) cost = cost + 2 * scale
+                if (all(n2 == 0.0)) cost = cost + 2 * scale
+                cost = cost + sh_clash(sh_way(sa(:, i), n1, sb(:, j), n2, route), segs, boxes, scale)
+                if (present(side_a)) then
+                    if (.not. on_side(n1, side_a)) cost = cost + 100 * scale
+                end if
+                if (present(side_b)) then
+                    if (.not. on_side(n2, side_b)) cost = cost + 100 * scale
+                end if
+                if (any(busy_a == i)) cost = cost + 0.8 * scale
+                if (any(busy_b == j)) cost = cost + 0.8 * scale
+                ! out of each shape towards the other's centre
+                towards = [real(b%x - a%x) + real(b%cx - a%cx) / 2, real(b%y - a%y) + real(b%cy - a%cy) / 2]
+                if (norm2(towards) > 0.0) then
+                    towards = towards / norm2(towards)
+                    cost = cost + 0.3 * scale * (2.0 - dot_product(n1, towards) + dot_product(n2, towards))
+                end if
+                if (cost < best - 1.0) then
+                    best = cost
                     ia = i
                     ib = j
                 end if
             end do
         end do
+    contains
+        logical function on_side(n, side)
+            real, intent(in) :: n(2)
+            character(*), intent(in) :: side
+            select case (side)
+            case ("top"); on_side = n(2) < 0.0
+            case ("bottom"); on_side = n(2) > 0.0
+            case ("left"); on_side = n(1) < 0.0
+            case ("right"); on_side = n(1) > 0.0
+            case default; on_side = .true.
+            end select
+        end function on_side
     end subroutine sh_sites
+
+    function sh_way(p1, n1, p2, n2, route) result(w)
+        !! The corners of a connector's way from p1 leaving along n1 to p2
+        !! entered against n2, as the connector presets draw it (the middle
+        !! of a two-bend way halfway).
+        real, intent(in) :: p1(2), n1(2), p2(2), n2(2)
+        character(*), intent(in) :: route
+        real, allocatable :: w(:, :)
+        real :: m
+        if (route == "straight" .or. all(n1 == 0.0) .or. all(n2 == 0.0)) then
+            w = reshape([p1, p2], [2, 2])
+        else if (n1(1) /= 0.0 .and. n2(2) /= 0.0) then
+            w = reshape([p1, p2(1), p1(2), p2], [2, 3])
+        else if (n1(2) /= 0.0 .and. n2(1) /= 0.0) then
+            w = reshape([p1, p1(1), p2(2), p2], [2, 3])
+        else if (n1(1) /= 0.0) then
+            m = (p1(1) + p2(1)) / 2
+            w = reshape([p1, m, p1(2), m, p2(2), p2], [2, 4])
+        else
+            m = (p1(2) + p2(2)) / 2
+            w = reshape([p1, p1(1), m, p2(1), m, p2], [2, 4])
+        end if
+    end function sh_way
+
+    real function sh_clash(w, segs, boxes, scale) result(c)
+        !! What way w costs for each crossing of another connector, each
+        !! stretch along one and each shape it passes through.
+        real, intent(in) :: w(:, :), segs(:, :), boxes(:, :), scale
+        integer :: i, j
+        c = 0.0
+        do i = 1, size(w, 2) - 1
+            do j = 1, size(segs, 2)
+                if (sh_along(w(:, i), w(:, i + 1), segs(1:2, j), segs(3:4, j))) then
+                    c = c + 2.0 * scale
+                else if (sh_cross(w(:, i), w(:, i + 1), segs(1:2, j), segs(3:4, j))) then
+                    c = c + 1.0 * scale
+                end if
+            end do
+            do j = 1, size(boxes, 2)
+                if (sh_through(w(:, i), w(:, i + 1), boxes(:, j))) c = c + 3.0 * scale
+            end do
+        end do
+    end function sh_clash
+
+    logical function sh_cross(a, b, p, q)
+        !! Whether segments ab and pq cross or meet (within half a point).
+        real, intent(in) :: a(2), b(2), p(2), q(2)
+        real :: d1, d2, d3, d4
+        integer :: k
+        real :: t
+        d1 = turn(p, q, a)
+        d2 = turn(p, q, b)
+        d3 = turn(a, b, p)
+        d4 = turn(a, b, q)
+        sh_cross = d1 * d2 < 0.0 .and. d3 * d4 < 0.0
+        if (sh_cross) return
+        ! or meet: a corner of one on the other reads as a crossing too
+        do k = 0, 16
+            t = real(k) / 16.0
+            if (gap(a + t * (b - a), p, q) < 6350.0 .or. gap(p + t * (q - p), a, b) < 6350.0) then
+                sh_cross = .true.
+                return
+            end if
+        end do
+    contains
+        real function gap(x, e0, e1)
+            !! The distance of x from segment e0 e1.
+            real, intent(in) :: x(2), e0(2), e1(2)
+            real :: u, l2
+            l2 = sum((e1 - e0)**2)
+            u = 0.0
+            if (l2 > 0.0) u = max(0.0, min(1.0, dot_product(x - e0, e1 - e0) / l2))
+            gap = norm2(x - (e0 + u * (e1 - e0)))
+        end function gap
+
+        real function turn(o, e, x)
+            real, intent(in) :: o(2), e(2), x(2)
+            turn = (e(1) - o(1)) * (x(2) - o(2)) - (e(2) - o(2)) * (x(1) - o(1))
+        end function turn
+    end function sh_cross
+
+    logical function sh_along(a, b, p, q)
+        !! Whether horizontal or vertical segments ab and pq lie on one line
+        !! and share more than a point (a quarter point).
+        real, intent(in) :: a(2), b(2), p(2), q(2)
+        real, parameter :: TOL = 3175.0
+        sh_along = .false.
+        if (abs(a(2) - b(2)) < TOL .and. abs(p(2) - q(2)) < TOL .and. abs(a(2) - p(2)) < TOL) then
+            sh_along = min(max(a(1), b(1)), max(p(1), q(1))) - max(min(a(1), b(1)), min(p(1), q(1))) > TOL
+        else if (abs(a(1) - b(1)) < TOL .and. abs(p(1) - q(1)) < TOL .and. abs(a(1) - p(1)) < TOL) then
+            sh_along = min(max(a(2), b(2)), max(p(2), q(2))) - max(min(a(2), b(2)), min(p(2), q(2))) > TOL
+        end if
+    end function sh_along
+
+    logical function sh_through(a, b, box)
+        !! Whether segment ab passes through the inside of frame box (x1,
+        !! y1, x2, y2), sampled along its length.
+        real, intent(in) :: a(2), b(2), box(4)
+        integer :: k
+        real :: t, x(2)
+        sh_through = .false.
+        do k = 1, 15
+            t = real(k) / 16.0
+            x = a + t * (b - a)
+            if (x(1) > box(1) .and. x(1) < box(3) .and. x(2) > box(2) .and. x(2) < box(4)) then
+                sh_through = .true.
+                return
+            end if
+        end do
+    end function sh_through
+
+    subroutine sh_scene(d, k, tree, slide, skip, a, b, segs, boxes)
+        !! The slide's other connectors' segments (all glued ones but
+        !! element `skip`) and the frames of its shapes but a and b.
+        class(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, tree, slide, skip, a, b
+        real, allocatable, intent(out) :: segs(:, :), boxes(:, :)
+        integer :: c, e0, e1, sa, sb, q, j, ia, ib
+        real, allocatable :: pa(:, :), pb(:, :), w(:, :)
+        character(len=:), allocatable :: route, prst
+        allocate (segs(4, 0), boxes(4, 0))
+        c = d%parts(k)%xml%nodes(tree)%first
+        do while (c > 0)
+            if (d%parts(k)%xml%nodes(c)%kind == XML_ELEMENT .and. c /= skip) then
+                if (xml_local(d%parts(k)%xml, c) == "cxnSp") then
+                    e0 = path(d, k, c, [character(10) :: "nvCxnSpPr", "cNvCxnSpPr", "stCxn"])
+                    e1 = path(d, k, c, [character(10) :: "nvCxnSpPr", "cNvCxnSpPr", "endCxn"])
+                    if (e0 > 0 .and. e1 > 0) then
+                        sa = sh_model(d, slide, nint(num(at(d, k, e0, "id"))))
+                        sb = sh_model(d, slide, nint(num(at(d, k, e1, "id"))))
+                        if (sa > 0 .and. sb > 0) then
+                            pa = sh_site_points(d%shapes(sa))
+                            pb = sh_site_points(d%shapes(sb))
+                            ia = nint(num(at(d, k, e0, "idx"))) + 1
+                            ib = nint(num(at(d, k, e1, "idx"))) + 1
+                            prst = at(d, k, path(d, k, c, [character(8) :: "spPr", "prstGeom"]), "prst")
+                            route = "straight"
+                            if (index(prst, "bent") == 1) route = "elbow"
+                            if (index(prst, "curved") == 1) route = "curved"
+                            if (ia >= 1 .and. ia <= size(pa, 2) .and. ib >= 1 .and. ib <= size(pb, 2)) then
+                                w = sh_way(pa(:, ia), sh_side(d%shapes(sa), pa(:, ia)), pb(:, ib), &
+                                    sh_side(d%shapes(sb), pb(:, ib)), route)
+                                do j = 1, size(w, 2) - 1
+                                    segs = reshape([segs, w(:, j), w(:, j + 1)], [4, size(segs, 2) + 1])
+                                end do
+                            end if
+                        end if
+                    end if
+                end if
+            end if
+            c = d%parts(k)%xml%nodes(c)%next
+        end do
+        if (slide < 1 .or. slide > size(d%slides)) return
+        do q = 1, size(d%slides(slide)%shapes)
+            j = d%slides(slide)%shapes(q)
+            if (j == a .or. j == b) cycle
+            if (allocated(d%shapes(j)%paths)) then
+                ! connectors and lines are no obstacles
+                if (size(d%shapes(j)%paths) > 0) then
+                    if (d%shapes(j)%paths(1)%fill == PATH_FILL_NONE) cycle
+                end if
+            end if
+            if (d%shapes(j)%fill < 0 .and. .not. allocated(d%shapes(j)%blocks)) cycle
+            boxes = reshape([boxes, real(d%shapes(j)%x), real(d%shapes(j)%y), real(d%shapes(j)%x + d%shapes(j)%cx), &
+                real(d%shapes(j)%y + d%shapes(j)%cy)], [4, size(boxes, 2) + 1])
+        end do
+    end subroutine sh_scene
+
+    function sh_busy(d, k, tree, id, skip) result(sites)
+        !! The sites (from 1) of shape `id` that connectors other than
+        !! element `skip` are glued to.
+        class(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, tree, id, skip
+        integer, allocatable :: sites(:)
+        integer :: c, e, j
+        character(len=6), parameter :: ENDS(2) = [character(6) :: "stCxn", "endCxn"]
+        allocate (sites(0))
+        c = d%parts(k)%xml%nodes(tree)%first
+        do while (c > 0)
+            if (d%parts(k)%xml%nodes(c)%kind == XML_ELEMENT .and. c /= skip) then
+                if (xml_local(d%parts(k)%xml, c) == "cxnSp") then
+                    do j = 1, 2
+                        e = path(d, k, c, [character(10) :: "nvCxnSpPr", "cNvCxnSpPr", ENDS(j)])
+                        if (e == 0) cycle
+                        if (nint(num(at(d, k, e, "id"))) == id) sites = [sites, nint(num(at(d, k, e, "idx"))) + 1]
+                    end do
+                end if
+            end if
+            c = d%parts(k)%xml%nodes(c)%next
+        end do
+    end function sh_busy
+
+    function sh_side(s, p) result(n)
+        !! The outward axis of the side point p of shape s lies on: (1, 0)
+        !! right, (0, -1) top, ...; zero for a diagonal site.
+        type(shape_t), intent(in) :: s
+        real, intent(in) :: p(2)
+        real :: n(2), u, v
+        u = (p(1) - (real(s%x) + real(s%cx) / 2)) / max(1.0, real(s%cx) / 2)
+        v = (p(2) - (real(s%y) + real(s%cy) / 2)) / max(1.0, real(s%cy) / 2)
+        n = 0.0
+        if (abs(u) > 1.25 * abs(v)) then
+            n(1) = sign(1.0, u)
+        else if (abs(v) > 1.25 * abs(u)) then
+            n(2) = sign(1.0, v)
+        end if
+    end function sh_side
+
+    real function sh_bends(n1, n2, d, scale) result(c)
+        !! The cost beyond its length of an orthogonal way by d leaving
+        !! along n1 and entering against n2: 0.6 of the shapes' size per
+        !! bend, so one bend beats a longer way of two, and much more where
+        !! the way would have to turn back.
+        real, intent(in) :: n1(2), n2(2), d(2), scale
+        logical :: h1, h2
+        c = 0.0
+        if (all(n1 == 0.0) .or. all(n2 == 0.0)) return
+        h1 = n1(1) /= 0.0
+        h2 = n2(1) /= 0.0
+        if (h1 .neqv. h2) then
+            ! one bend: out along n1, in against n2
+            if (h1) then
+                if (d(1) * n1(1) <= 0.0 .or. d(2) * n2(2) >= 0.0) c = 10 * scale
+            else
+                if (d(2) * n1(2) <= 0.0 .or. d(1) * n2(1) >= 0.0) c = 10 * scale
+            end if
+            c = c + 0.6 * scale
+        else
+            ! two bends, none when the sites line up
+            if (h1) then
+                if (d(1) * n1(1) <= 0.0 .or. d(1) * n2(1) >= 0.0) c = 10 * scale
+                if (abs(d(2)) > 1.0) c = c + 1.2 * scale
+            else
+                if (d(2) * n1(2) <= 0.0 .or. d(2) * n2(2) >= 0.0) c = 10 * scale
+                if (abs(d(1)) > 1.0) c = c + 1.2 * scale
+            end if
+        end if
+    end function sh_bends
 
     function sh_site_points(s) result(xy)
         !! Shape s's connection sites on the slide (EMU), its frame's four
@@ -362,7 +664,7 @@ contains
         character(*), intent(in) :: route
         character(len=:), allocatable :: x, prst
         real, allocatable :: sa(:, :), sb(:, :)
-        real :: p1(2), p2(2), ctr(2), w, h, s(2), e(2)
+        real :: p1(2), p2(2), ctr(2), w, h, s(2), e(2), na(2), nb(2)
         logical :: ha, hb, quarter, fh, fv, found
         integer :: f
         sa = sh_site_points(a)
@@ -374,6 +676,10 @@ contains
         ! side, vertically from a top or bottom one
         ha = sh_horizontal(a, p1)
         hb = sh_horizontal(b, p2)
+        na = sh_side(a, p1)
+        nb = sh_side(b, p2)
+        if (any(na /= 0.0)) ha = na(1) /= 0.0
+        if (any(nb /= 0.0)) hb = nb(1) /= 0.0
         quarter = .false.
         select case (route)
         case ("elbow")

@@ -72,6 +72,9 @@ module ooxml_pptx
         ! a connector: straight, elbow or curved; arrowheads at its ends
         character(len=:), allocatable :: route
         logical :: head = .false., tail = .true.
+        ! the sides it leaves and enters by (top, bottom, left, right),
+        ! else those that make the best way
+        character(len=:), allocatable :: from_side, to_side
     end type shape_spec_t
 
     type, extends(editable_t) :: pptx_t

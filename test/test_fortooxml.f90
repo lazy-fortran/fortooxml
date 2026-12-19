@@ -2267,6 +2267,20 @@ contains
         call check(abs(d%shapes(j)%rotation - 90.0) < 1.0e-3 .and. abs(d%shapes(j)%cx - 2 * IN) < 2 .and. &
             d%shapes(j)%cy < 2 .and. abs(d%shapes(j)%x + d%shapes(j)%cx / 2 - 2 * IN) < 2 .and. &
             abs(d%shapes(j)%y + d%shapes(j)%cy / 2 - 3 * IN) < 2, "the connector routed again, bottom to top")
+        ! asked to leave the box by its left side: its site 1 (rect's
+        ! sites: top, left, bottom, right)
+        spec = shape_spec_t(line="000000")
+        spec%from_side = "left"
+        call d%shape_connect(1, a, b, spec, j, st)
+        call check(st%ok() .and. index(slide_xml(d), '<a:stCxn id="2" idx="1"/>') > 0, &
+            "a connector leaving by the side asked for")
+        ! a second connector from the box to the ellipse takes other sites
+        ! than the first, and does not run along it
+        spec = shape_spec_t(line="000000")
+        spec%route = "elbow"
+        call d%shape_connect(1, a, b, spec, j, st)
+        call check(st%ok() .and. count_of(slide_xml(d), '<a:stCxn id="2" idx="2"/>') == 1, &
+            "a second elbow from the box leaves by another site")
         call d%shape_delete(1, a, st)
         call check(st%ok() .and. shape_by_id(d, a) == 0 .and. shape_by_id(d, b) > 0, "the box deleted")
         call d%save("build/slide_shapes.pptx", st)
@@ -2341,6 +2355,13 @@ contains
         call check(d%shapes(arrow)%tail == "triangle" .and. d%shapes(arrow)%head == "" .and. &
             d%shapes(arrow)%tail_w == "med", "its arrowhead at its end")
     end subroutine check_plain_shape_style
+
+    function slide_xml(e) result(x)
+        !! The first slide's part as it stands.
+        type(pptx_t), intent(in) :: e
+        character(len=:), allocatable :: x, name
+        call e%part_text(e%slide_part(1), name, x)
+    end function slide_xml
 
     integer function shape_by_id(e, id) result(k)
         !! The model's shape with id `id`, 0 if none.
