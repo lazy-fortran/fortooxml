@@ -16,6 +16,7 @@ module ooxml_pptx
     use fortdoc
     use ooxml_docx, only: bullet, symbol_unicode
     use ooxml_chart, only: chart_read
+    use ooxml_geometry, only: geometry_eval, preset_definition
     implicit none
     private
     public :: pptx_t, pptx_open, pptx_open_file
@@ -328,6 +329,147 @@ contains
             c = d%parts(k)%xml%nodes(c)%next
         end do
     end function child
+
+    subroutine shape_geometry(d, k, geom, def, s)
+        !! s's outline, text box and connection sites from its geometry
+        !! element `geom` (prstGeom or custGeom) and definition `def`, the
+        !! shape's own adjust values (avLst) applied; a rectangle keeps no
+        !! paths.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, geom
+        character(*), intent(in) :: def
+        type(shape_t), intent(inout) :: s
+        character(len=32), allocatable :: names(:)
+        character(len=256), allocatable :: fmlas(:)
+        integer :: g
+        allocate (names(0), fmlas(0))
+        if (len(def) == 0) return
+        if (at(d, k, geom, "prst") /= "") then
+            g = child(d, k, geom, "avLst")
+            if (g > 0) g = d%parts(k)%xml%nodes(g)%first
+            do while (g > 0)
+                if (d%parts(k)%xml%nodes(g)%kind == XML_ELEMENT) then
+                    names = [character(len=32) :: names, at(d, k, g, "name")]
+                    fmlas = [character(len=256) :: fmlas, at(d, k, g, "fmla")]
+                end if
+                g = d%parts(k)%xml%nodes(g)%next
+            end do
+        end if
+        call geometry_eval(def, s%cx, s%cy, names, fmlas, s%paths, s%text_box, s%sites)
+        if (at(d, k, geom, "prst") == "rect") deallocate (s%paths)
+    end subroutine shape_geometry
+
+    function custom_definition(d, k, geom) result(def)
+        !! A custGeom element as the statements ooxml_geometry evaluates.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, geom
+        character(len=:), allocatable :: def
+        integer :: lst, g, c, q
+        character(len=:), allocatable :: tag
+        def = ""
+        lst = child(d, k, geom, "avLst")
+        call guides(lst, "v ")
+        lst = child(d, k, geom, "gdLst")
+        call guides(lst, "g ")
+        lst = child(d, k, geom, "cxnLst")
+        g = first(lst)
+        do while (g > 0)
+            q = child(d, k, g, "pos")
+            def = def // "x " // at(d, k, g, "ang") // " " // at(d, k, q, "x") // " " // at(d, k, q, "y") // ";"
+            g = next(g)
+        end do
+        g = child(d, k, geom, "rect")
+        if (g > 0) def = def // "r " // at(d, k, g, "l") // " " // at(d, k, g, "t") // " " // &
+            at(d, k, g, "r") // " " // at(d, k, g, "b") // ";"
+        lst = child(d, k, geom, "pathLst")
+        g = first(lst)
+        do while (g > 0)
+            def = def // "p " // word(at(d, k, g, "w")) // " " // word(at(d, k, g, "h")) // " " // &
+                fill_code(at(d, k, g, "fill")) // " " // merge("0", "1", any(at(d, k, g, "stroke") == &
+                ["0    ", "false"])) // ";"
+            c = first(g)
+            do while (c > 0)
+                tag = xml_local(d%parts(k)%xml, c)
+                select case (tag)
+                case ("moveTo", "lnTo", "quadBezTo", "cubicBezTo")
+                    select case (tag)
+                    case ("moveTo"); def = def // "m"
+                    case ("lnTo"); def = def // "l"
+                    case ("quadBezTo"); def = def // "q"
+                    case default; def = def // "c"
+                    end select
+                    q = first(c)
+                    do while (q > 0)
+                        def = def // " " // at(d, k, q, "x") // " " // at(d, k, q, "y")
+                        q = next(q)
+                    end do
+                    def = def // ";"
+                case ("arcTo")
+                    def = def // "a " // at(d, k, c, "wR") // " " // at(d, k, c, "hR") // " " // &
+                        at(d, k, c, "stAng") // " " // at(d, k, c, "swAng") // ";"
+                case ("close")
+                    def = def // "z;"
+                end select
+                c = next(c)
+            end do
+            g = next(g)
+        end do
+    contains
+        subroutine guides(list, key)
+            integer, intent(in) :: list
+            character(*), intent(in) :: key
+            integer :: e, j2
+            character(len=:), allocatable :: f
+            e = first(list)
+            do while (e > 0)
+                f = at(d, k, e, "fmla")
+                do j2 = 1, len(f)
+                    if (f(j2:j2) == " ") f(j2:j2) = ","
+                end do
+                def = def // key // at(d, k, e, "name") // " " // f // ";"
+                e = next(e)
+            end do
+        end subroutine guides
+
+        integer function first(node)
+            integer, intent(in) :: node
+            first = 0
+            if (node <= 0) return
+            first = d%parts(k)%xml%nodes(node)%first
+            if (first > 0) then
+                if (d%parts(k)%xml%nodes(first)%kind /= XML_ELEMENT) first = next(first)
+            end if
+        end function first
+
+        integer function next(node)
+            integer, intent(in) :: node
+            next = d%parts(k)%xml%nodes(node)%next
+            do while (next > 0)
+                if (d%parts(k)%xml%nodes(next)%kind == XML_ELEMENT) return
+                next = d%parts(k)%xml%nodes(next)%next
+            end do
+        end function next
+
+        function word(t) result(w)
+            character(*), intent(in) :: t
+            character(len=:), allocatable :: w
+            w = t
+            if (len(w) == 0) w = "0"
+        end function word
+
+        function fill_code(t) result(f)
+            character(*), intent(in) :: t
+            character(len=1) :: f
+            select case (t)
+            case ("none"); f = "n"
+            case ("lighten"); f = "l"
+            case ("lightenLess"); f = "m"
+            case ("darken"); f = "d"
+            case ("darkenLess"); f = "e"
+            case default; f = "f"
+            end select
+        end function fill_code
+    end function custom_definition
 
     integer function path(d, k, node, locals) result(c)
         !! The element reached by a chain of local names, 0 if absent.
@@ -1679,6 +1821,13 @@ contains
             case ("rect"); s%kind = SHAPE_RECT
             case default; s%kind = SHAPE_OTHER
             end select
+            call shape_geometry(d, k, geom, preset_definition(prst), s)
+        else
+            geom = child(d, k, spr, "custGeom")
+            if (geom > 0) then
+                s%kind = SHAPE_OTHER
+                call shape_geometry(d, k, geom, custom_definition(d, k, geom), s)
+            end if
         end if
         s%fill = -1
         f = child(d, k, spr, "solidFill")
