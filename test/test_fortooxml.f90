@@ -1795,7 +1795,10 @@ contains
             '<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" ' // &
             'cy="914400"/></a:xfrm><a:prstGeom prst="rect"/><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr ' // &
             'val="FFFFFF"/></a:gs><a:gs pos="100000"><a:srgbClr val="FFFFFF"><a:alpha val="0"/></a:srgbClr>' // &
-            '</a:gs></a:gsLst></a:gradFill></p:spPr></p:sp></p:spTree></p:cSld></p:sld>'))
+            '</a:gs></a:gsLst></a:gradFill></p:spPr></p:sp><p:sp><p:nvSpPr><p:cNvPr id="4" name="Veil"/>' // &
+            '<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" ' // &
+            'cy="914400"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="000000"><a:alpha ' // &
+            'val="40000"/></a:srgbClr></a:solidFill></p:spPr></p:sp></p:spTree></p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/_rels/slide2.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
             'Type="' // RELS // 'image" Target="../media/sky.png"/></Relationships>'))
         call zip_finish(z, bytes)
@@ -1826,9 +1829,14 @@ contains
                 r%rp%size == 40, "an equation shown apart, in its first run's size")
         end associate
         call check(d%slides(2)%background_image == "ppt/media/sky.png", "a picture background")
-        ! shapes with nothing to draw are no shapes of the slide
-        call check(size(d%slides(2)%shapes) == 0, &
-            "a picture background shows through useBgFill, a see-through gradient is left out")
+        ! a shape with nothing to draw is no shape of the slide
+        call check(size(d%slides(2)%shapes) == 2, "a picture background shows through useBgFill")
+        if (size(d%slides(2)%shapes) /= 2) return
+        associate (g => d%shapes(d%slides(2)%shapes(1))%gradient)
+            call check(allocated(g%alphas), "a gradient's see-through stops")
+            if (allocated(g%alphas)) call check(all(g%alphas == [100000, 0]), "each stop's opacity")
+        end associate
+        call check(d%shapes(d%slides(2)%shapes(2))%fill_alpha == 40000, "a see-through fill's opacity")
     end subroutine check_slide_fills_math
 
     subroutine check_slide_numbers()
