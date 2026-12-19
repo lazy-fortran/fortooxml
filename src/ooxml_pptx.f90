@@ -1074,16 +1074,6 @@ contains
         if (len(at(d, master, m, "bg2")) > 0) d%clr_map(4) = at(d, master, m, "bg2")
     end subroutine colour_map
 
-    integer function background(d, s, layout, master) result(c)
-        !! The background colour of the slide, its layout or master (a
-        !! gradient's mean colour).
-        type(pptx_t), intent(in) :: d
-        integer, intent(in) :: s, layout, master
-        type(gradient_t) :: g
-        character(len=:), allocatable :: image
-        call background_fill(d, s, layout, master, c, g, image)
-    end function background
-
     subroutine background_fill(d, s, layout, master, c, g, image)
         !! The first background of the slide, its layout or master: a colour
         !! c, a gradient g (c its mean colour) or a picture (its part name),
@@ -1201,6 +1191,12 @@ contains
         do while (e > 0)
             if (d%parts(k)%xml%nodes(e)%kind == XML_ELEMENT) then
                 if (xml_local(d%parts(k)%xml, e) == "gs") then
+                    ! a see-through stop: not drawn until shapes have opacity
+                    if (see_through(e)) then
+                        deallocate (g%colours, g%at)
+                        allocate (g%colours(0), g%at(0))
+                        return
+                    end if
                     g%colours = [g%colours, color_of(d, k, e, ph)]
                     g%at = [g%at, real(num(at(d, k, e, "pos"))) / 100000.0]
                 end if
@@ -1230,6 +1226,22 @@ contains
             if (j > 0) g%centre = [(1.0 + real(num(at(d, k, j, "l")) - num(at(d, k, j, "r"))) / 100000.0) / 2, &
                 (1.0 + real(num(at(d, k, j, "t")) - num(at(d, k, j, "b"))) / 100000.0) / 2]
         end if
+    contains
+        logical function see_through(gs)
+            !! Whether the stop's colour has an alpha below 100 %.
+            integer, intent(in) :: gs
+            integer :: c, m
+            see_through = .false.
+            c = d%parts(k)%xml%nodes(gs)%first
+            do while (c > 0)
+                if (d%parts(k)%xml%nodes(c)%kind == XML_ELEMENT) then
+                    m = child(d, k, c, "alpha")
+                    if (m > 0) see_through = num(at(d, k, m, "val")) < 100000
+                    return
+                end if
+                c = d%parts(k)%xml%nodes(c)%next
+            end do
+        end function see_through
     end function gradient_of
 
     integer function mean_colour(cs) result(c)
@@ -1997,6 +2009,7 @@ contains
         type(style9_t) :: st9
         integer :: ph, lsp, msp, x, spr, geom, f, ln, tx, body, blip, ref
         character(len=:), allocatable :: ty, prst, style_image
+        type(gradient_t) :: bg_gradient
         integer :: chain(3, 2), j
         ph = placeholder(d, k, sp)
         lsp = 0
@@ -2071,9 +2084,14 @@ contains
             end if
         end if
         if (f == 0 .and. any(at(d, k, sp, "useBgFill") == ["1   ", "true"])) then
-            ! filled with the background of the slide (or layout) it is on
+            ! filled with the background of the slide (or layout) it is on:
+            ! a picture or gradient shows through
             f = sp
-            s%fill = background(d, k, layout, master)
+            call background_fill(d, k, layout, master, s%fill, bg_gradient, style_image)
+            if (len(style_image) > 0) s%fill = -1
+            if (allocated(bg_gradient%colours)) then
+                if (size(bg_gradient%colours) > 0) s%fill = -1
+            end if
         end if
         if (f == 0 .and. child(d, k, spr, "noFill") == 0) then
             ! a style's fill reference

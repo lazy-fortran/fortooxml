@@ -1783,7 +1783,13 @@ contains
             '<a:rPr>' // GRAD // '</a:rPr><a:t>Hi</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/slide2.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:bg><p:bgPr>' // &
             '<a:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:bgPr>' // &
-            '</p:bg><p:spTree/></p:cSld></p:sld>'))
+            '</p:bg><p:spTree><p:sp useBgFill="1"><p:nvSpPr><p:cNvPr id="2" name="Cover"/><p:cNvSpPr/>' // &
+            '<p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="6858000"/>' // &
+            '</a:xfrm><a:prstGeom prst="rect"/></p:spPr></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Fade"/>' // &
+            '<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" ' // &
+            'cy="914400"/></a:xfrm><a:prstGeom prst="rect"/><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr ' // &
+            'val="FFFFFF"/></a:gs><a:gs pos="100000"><a:srgbClr val="FFFFFF"><a:alpha val="0"/></a:srgbClr>' // &
+            '</a:gs></a:gsLst></a:gradFill></p:spPr></p:sp></p:spTree></p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/_rels/slide2.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
             'Type="' // RELS // 'image" Target="../media/sky.png"/></Relationships>'))
         call zip_finish(z, bytes)
@@ -1804,6 +1810,9 @@ contains
         call check(d%runs(d%paras(d%blocks(d%shapes(sh)%blocks(1))%index)%first_run)%rp%color == &
             d%slides(1)%background, "gradient text in its mean colour")
         call check(d%slides(2)%background_image == "ppt/media/sky.png", "a picture background")
+        ! shapes with nothing to draw are no shapes of the slide
+        call check(size(d%slides(2)%shapes) == 0, &
+            "a picture background shows through useBgFill, a see-through gradient is left out")
     end subroutine check_slide_gradients
 
     subroutine check_slide_numbers()
