@@ -1798,7 +1798,24 @@ contains
             '</a:gs></a:gsLst></a:gradFill></p:spPr></p:sp><p:sp><p:nvSpPr><p:cNvPr id="4" name="Veil"/>' // &
             '<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" ' // &
             'cy="914400"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="000000"><a:alpha ' // &
-            'val="40000"/></a:srgbClr></a:solidFill></p:spPr></p:sp></p:spTree></p:cSld></p:sld>'))
+            'val="40000"/></a:srgbClr></a:solidFill></p:spPr></p:sp><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="5" name="Object 1"/><p:cNvGraphicFramePr/><p:nvPr/>' // &
+            '</p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></p:xfrm><a:graphic>' // &
+            '<a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole"><p:oleObj r:id="rId2">' // &
+            '<p:embed/><p:pic><p:nvPicPr><p:cNvPr id="5" name="Object 1"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>' // &
+            '<p:blipFill><a:blip r:embed="rId1"/><a:stretch/></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/>' // &
+            '<a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr></p:pic></p:oleObj>' // &
+            '</a:graphicData></a:graphic></p:graphicFrame><mc:AlternateContent ' // &
+            'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="v">' // &
+            '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="6" name="Object 2"/><p:cNvGraphicFramePr/><p:nvPr/>' // &
+            '</p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></p:xfrm><a:graphic>' // &
+            '<a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole"><p:oleObj r:id="rId2">' // &
+            '<p:embed/></p:oleObj></a:graphicData></a:graphic></p:graphicFrame></mc:Choice><mc:Fallback><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="6" name="Object 2"/><p:cNvGraphicFramePr/><p:nvPr/>' // &
+            '</p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></p:xfrm><a:graphic>' // &
+            '<a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole"><p:oleObj r:id="rId2">' // &
+            '<p:embed/><p:pic><p:nvPicPr><p:cNvPr id="6" name="Object 2"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>' // &
+            '<p:blipFill><a:blip r:embed="rId1"/><a:stretch/></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/>' // &
+            '<a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr></p:pic></p:oleObj>' // &
+            '</a:graphicData></a:graphic></p:graphicFrame></mc:Fallback></mc:AlternateContent></p:spTree></p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/_rels/slide2.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
             'Type="' // RELS // 'image" Target="../media/sky.png"/></Relationships>'))
         call zip_finish(z, bytes)
@@ -1832,13 +1849,18 @@ contains
         end associate
         call check(d%slides(2)%background_image == "ppt/media/sky.png", "a picture background")
         ! a shape with nothing to draw is no shape of the slide
-        call check(size(d%slides(2)%shapes) == 2, "a picture background shows through useBgFill")
-        if (size(d%slides(2)%shapes) /= 2) return
+        call check(size(d%slides(2)%shapes) >= 2, "a picture background shows through useBgFill")
+        if (size(d%slides(2)%shapes) < 2) return
         associate (g => d%shapes(d%slides(2)%shapes(1))%gradient)
             call check(allocated(g%alphas), "a gradient's see-through stops")
             if (allocated(g%alphas)) call check(all(g%alphas == [100000, 0]), "each stop's opacity")
         end associate
         call check(d%shapes(d%slides(2)%shapes(2))%fill_alpha == 40000, "a see-through fill's opacity")
+        call check(size(d%slides(2)%shapes) == 4, "two embedded objects")
+        if (size(d%slides(2)%shapes) /= 4) return
+        call check(d%shapes(d%slides(2)%shapes(3))%image == "ppt/media/sky.png" .and. &
+            d%shapes(d%slides(2)%shapes(4))%image == "ppt/media/sky.png", &
+            "embedded objects as their pictures, also from a fallback")
     end subroutine check_slide_fills_math
 
     subroutine check_slide_numbers()
