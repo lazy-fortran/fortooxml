@@ -719,11 +719,49 @@ contains
                         end if
                     end if
                     call shapes_of(d, k, c, list, layout, master, defaults, decoration, g)
+                case ("AlternateContent")
+                    ! the choice when it holds shapes read here, else the
+                    ! fallback (a picture of ink, say, for a p14 content part)
+                    x = alternative(d, k, c)
+                    if (x > 0) call shapes_of(d, k, x, list, layout, master, defaults, decoration, tf)
                 end select
             end if
             c = d%parts(k)%xml%nodes(c)%next
         end do
     end subroutine shapes_of
+
+    integer function alternative(d, k, ac) result(x)
+        !! The child of mc:AlternateContent ac whose shapes are read: the
+        !! first mc:Choice whose first element is a shape, group, connector,
+        !! picture or graphic frame, else mc:Fallback.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, ac
+        integer :: c, e
+        x = 0
+        c = d%parts(k)%xml%nodes(ac)%first
+        do while (c > 0)
+            if (d%parts(k)%xml%nodes(c)%kind == XML_ELEMENT) then
+                select case (xml_local(d%parts(k)%xml, c))
+                case ("Choice")
+                    e = d%parts(k)%xml%nodes(c)%first
+                    do while (e > 0)
+                        if (d%parts(k)%xml%nodes(e)%kind == XML_ELEMENT) exit
+                        e = d%parts(k)%xml%nodes(e)%next
+                    end do
+                    if (x == 0 .and. e > 0) then
+                        select case (xml_local(d%parts(k)%xml, e))
+                        case ("sp", "cxnSp", "pic", "grpSp", "graphicFrame")
+                            x = c
+                            return
+                        end select
+                    end if
+                case ("Fallback")
+                    x = c
+                end select
+            end if
+            c = d%parts(k)%xml%nodes(c)%next
+        end do
+    end function alternative
 
     integer function chart_frame(d, k, gf, tf) result(sh)
         !! A graphic frame holding a chart: a shape of SHAPE_CHART naming the

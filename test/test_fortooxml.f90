@@ -1570,10 +1570,11 @@ contains
     subroutine check_presentation()
         !! A presentation of one slide with a filled shape holding a bulleted
         !! paragraph of a bold run: the slide size, the shape's frame, fill
-        !! and text, the run's size and the bullet.
+        !! and text, the run's size and the bullet. Ink in an alternate
+        !! content is read as the picture of its fallback.
         use fortstd, only: str_to_bytes
         use fortzip, only: zip_writer_t, zip_add, zip_finish
-        use fortdoc, only: SHAPE_RECT
+        use fortdoc, only: SHAPE_RECT, SHAPE_PICTURE
         character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
             'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
             'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
@@ -1605,10 +1606,17 @@ contains
             '<p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="3657600"/><a:ext cx="4572000" cy="2743200"/>' // &
             '</p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">' // &
             '<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/>' // &
-            '</a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>'))
+            '</a:graphicData></a:graphic></p:graphicFrame><mc:AlternateContent xmlns:mc="http://schemas.' // &
+            'openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p14="http://schemas.microsoft.com/' // &
+            'office/powerpoint/2010/main" Requires="p14"><p:contentPart r:id="rId3"/></mc:Choice><mc:Fallback>' // &
+            '<p:pic><p:nvPicPr><p:cNvPr id="4" name="Ink"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill>' // &
+            '<a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm>' // &
+            '<a:off x="4572000" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/>' // &
+            '</p:spPr></p:pic></mc:Fallback></mc:AlternateContent></p:spTree></p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/_rels/slide1.xml.rels", str_to_bytes('<Relationships xmlns="http://schemas.' // &
             'openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' // RELS // 'chart" ' // &
-            'Target="../charts/chart1.xml"/></Relationships>'))
+            'Target="../charts/chart1.xml"/><Relationship Id="rId2" Type="' // RELS // 'image" ' // &
+            'Target="../media/ink.png"/></Relationships>'))
         call zip_add(z, "ppt/charts/chart1.xml", str_to_bytes(PIE_CHART()))
         call zip_finish(z, bytes)
         call pptx_open(bytes, d, st)
@@ -1617,8 +1625,11 @@ contains
         call check(size(d%slides) == 1 .and. d%slide_w == 9144000 .and. d%slide_h == 6858000, &
             "one slide of 10 by 7.5 inches")
         if (size(d%slides) /= 1) return
-        call check(size(d%slides(1)%shapes) == 2, "a shape and a chart")
-        if (size(d%slides(1)%shapes) /= 2) return
+        call check(size(d%slides(1)%shapes) == 3, "a shape, a chart and ink")
+        if (size(d%slides(1)%shapes) /= 3) return
+        sh = d%slides(1)%shapes(3)
+        call check(d%shapes(sh)%kind == SHAPE_PICTURE .and. d%shapes(sh)%x == 4572000, &
+            "ink drawn as the picture of its fallback")
         sh = d%slides(1)%shapes(2)
         call check(d%shapes(sh)%kind == SHAPE_CHART .and. d%shapes(sh)%y == 3657600 .and. &
             d%shapes(sh)%image == "ppt/charts/chart1.xml" .and. d%charts(d%shapes(sh)%chart)%kind == CHART_PIE, &
