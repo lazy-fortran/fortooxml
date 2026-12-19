@@ -2108,6 +2108,9 @@ contains
         ty0 = at(d, ph(1), ph(2), "type")
         idx0 = at(d, ph(1), ph(2), "idx")
         if (len(ty0) == 0) ty0 = "body"
+        ! an orphan (idx 4294967295, left from a layout since changed) takes
+        ! nothing from the layout, only from the master (PowerPoint)
+        if (idx0 == "4294967295" .and. xml_local(d%parts(k)%xml, d%parts(k)%xml%root) == "sldLayout") return
         tree = path(d, k, d%parts(k)%xml%root, [character(8) :: "cSld", "spTree"])
         ! by index first, then by type; a master holds one placeholder of each
         ! type, and its indices are not those of the layouts (PowerPoint)
