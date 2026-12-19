@@ -44,6 +44,7 @@ program test_fortooxml
     call check_slide_edits()
     call check_geometry()
     call check_slide_geometry()
+    call check_slide_spacing()
     call check_workbook()
     call check_chart()
     call check_helpy()
@@ -2157,6 +2158,44 @@ contains
                 "its corners scaled from its path's 100 units to the frame")
         end associate
     end subroutine check_slide_geometry
+
+    subroutine check_slide_spacing()
+        !! Space before a paragraph as a share of its line: half a line of
+        !! its 24 pt text is 14.4 pt (288 twips), whatever its level's size.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d
+        type(status_t) :: st
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="2" name="T"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>' // &
+            '<a:xfrm><a:off x="0" y="0"/><a:ext cx="4000000" cy="2000000"/></a:xfrm><a:prstGeom prst="rect">' // &
+            '<a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:p><a:pPr><a:spcBef><a:spcPct ' // &
+            'val="50000"/></a:spcBef></a:pPr><a:r><a:rPr lang="en-US" sz="2400"/><a:t>half</a:t></a:r></a:p>' // &
+            '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        call check(st%ok() .and. d%n_paras >= 1, "a slide with spaced text opens")
+        if (.not. st%ok() .or. d%n_paras < 1) return
+        call check(d%paras(1)%pp%space_before == 288, "half a line of its own 24 pt text before it")
+    end subroutine check_slide_spacing
 
     function label_of(d, q) result(s)
         !! Paragraph q's list label, "" without one.
