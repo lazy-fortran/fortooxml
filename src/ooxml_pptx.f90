@@ -1002,6 +1002,18 @@ contains
             g = gradient_of(d, k, c, -1)
             if (size(g%colours) > 0) rp%color = mean_colour(g%colours)
         end if
+        ! a hyperlink: underlined, in the theme's hyperlink colour unless
+        ! it asks for the text's (ahyp:hlinkClr val="tx")
+        c = child(d, k, rpr, "hlinkClick")
+        if (c > 0) then
+            rp%underline = 1
+            c = path(d, k, c, [character(8) :: "extLst", "ext", "hlinkClr"])
+            if (c == 0) then
+                rp%color = d%theme_colors(11)
+            else if (at(d, k, c, "val") /= "tx") then
+                rp%color = d%theme_colors(11)
+            end if
+        end if
         c = child(d, k, rpr, "highlight")
         if (c > 0) rp%highlight = color_of(d, k, c)
     end subroutine read_rpr
