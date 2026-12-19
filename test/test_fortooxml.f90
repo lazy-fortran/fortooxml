@@ -46,6 +46,7 @@ program test_fortooxml
     call check_slide_geometry()
     call check_slide_spacing()
     call check_slide_shapes()
+    call check_plain_shape_style()
     call check_workbook()
     call check_chart()
     call check_helpy()
@@ -2275,6 +2276,69 @@ contains
         call d%shape_delete(1, 99, st)
         call check(.not. st%ok(), "no shape 99 to delete")
     end subroutine check_slide_shapes
+
+    subroutine check_plain_shape_style()
+        !! A shape that is no placeholder: its text in the presentation's
+        !! default size (18 pt), not the master's other style (13.5 pt), and
+        !! an outline giving only an arrowhead in the style's line colour.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        character(*), parameter :: TREE = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/>' // &
+            '</p:nvGrpSpPr><p:grpSpPr/>'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d
+        type(status_t) :: st
+        integer :: box, arrow, q
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/>' // &
+            '<p:defaultTextStyle><a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr></p:defaultTextStyle></p:presentation>'))
+        call zip_add(z, "ppt/slideMasters/slideMaster1.xml", str_to_bytes('<p:sldMaster ' // NSP // '><p:cSld>' // &
+            '<p:spTree>' // TREE // '</p:spTree></p:cSld><p:txStyles><p:otherStyle><a:lvl1pPr><a:defRPr ' // &
+            'sz="1350"/></a:lvl1pPr></p:otherStyle></p:txStyles></p:sldMaster>'))
+        call zip_add(z, "ppt/slideLayouts/slideLayout1.xml", str_to_bytes('<p:sldLayout ' // NSP // '><p:cSld>' // &
+            '<p:spTree>' // TREE // '</p:spTree></p:cSld></p:sldLayout>'))
+        call zip_add(z, "ppt/slideLayouts/_rels/slideLayout1.xml.rels", str_to_bytes(PKG // '<Relationship ' // &
+            'Id="rId1" Type="' // RELS // 'slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // TREE // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>' // &
+            '<a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/>' // &
+            '</a:prstGeom><a:solidFill><a:srgbClr val="4472C4"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/>' // &
+            '<a:p><a:r><a:t>Box</a:t></a:r></a:p></p:txBody></p:sp>' // &
+            '<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="3" name="Arrow"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>' // &
+            '<a:xfrm><a:off x="0" y="1828800"/><a:ext cx="914400" cy="0"/></a:xfrm><a:prstGeom ' // &
+            'prst="straightConnector1"><a:avLst/></a:prstGeom><a:ln><a:tailEnd type="triangle"/></a:ln></p:spPr>' // &
+            '<p:style><a:lnRef idx="1"><a:srgbClr val="FF0000"/></a:lnRef><a:fillRef idx="0"><a:srgbClr ' // &
+            'val="FF0000"/></a:fillRef><a:effectRef idx="0"><a:srgbClr val="FF0000"/></a:effectRef><a:fontRef ' // &
+            'idx="minor"><a:srgbClr val="000000"/></a:fontRef></p:style></p:cxnSp></p:spTree></p:cSld></p:sld>'))
+        call zip_add(z, "ppt/slides/_rels/slide1.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
+            'Type="' // RELS // 'slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>'))
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        call check(st%ok(), "a slide of a box and an arrow opens")
+        if (.not. st%ok()) return
+        box = shape_by_id(d, 2)
+        arrow = shape_by_id(d, 3)
+        call check(box > 0 .and. arrow > 0, "both read")
+        if (box == 0 .or. arrow == 0) return
+        q = d%blocks(d%shapes(box)%blocks(1))%index
+        call check(d%runs(d%paras(q)%first_run)%rp%size == 36, "a plain shape's text in the default 18 pt")
+        call check(d%shapes(arrow)%line == int(z'FF0000'), "an arrowhead-only outline in the style's colour")
+    end subroutine check_plain_shape_style
 
     integer function shape_by_id(e, id) result(k)
         !! The model's shape with id `id`, 0 if none.
