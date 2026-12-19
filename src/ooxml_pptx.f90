@@ -997,6 +997,31 @@ contains
         end function members
     end subroutine read_builds
 
+    subroutine picture_props(d, k, blip, s)
+        !! A picture's crop (a:srcRect beside the blip, shares of 100000),
+        !! opacity (a:alphaModFix), brightness and contrast (a:lum) and grey
+        !! (a:grayscl), as PowerPoint applies them before drawing.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, blip
+        type(shape_t), intent(inout) :: s
+        integer :: c, fill
+        fill = d%parts(k)%xml%nodes(blip)%parent
+        c = child(d, k, fill, "srcRect")
+        if (c > 0) s%crop = [real(num(at(d, k, c, "l"))), real(num(at(d, k, c, "t"))), &
+            real(num(at(d, k, c, "r"))), real(num(at(d, k, c, "b")))] / 100000.0
+        c = child(d, k, blip, "alphaModFix")
+        if (c > 0) then
+            s%alpha = 100000
+            if (xml_has_attr(d%parts(k)%xml, c, "amt")) s%alpha = nint(num(at(d, k, c, "amt")))
+        end if
+        c = child(d, k, blip, "lum")
+        if (c > 0) then
+            s%bright = nint(num(at(d, k, c, "bright")))
+            s%contrast = nint(num(at(d, k, c, "contrast")))
+        end if
+        s%gray = child(d, k, blip, "grayscl") > 0
+    end subroutine picture_props
+
     integer function alternative(d, k, ac) result(x)
         !! The child of mc:AlternateContent ac whose shapes are read: the
         !! first mc:Choice whose first element is a shape, group, connector,
@@ -1234,7 +1259,10 @@ contains
         if (xml_local(d%parts(k)%xml, sp) == "pic") then
             s%kind = SHAPE_PICTURE
             blip = path(d, k, sp, [character(8) :: "blipFill", "blip"])
-            if (blip > 0) s%image = target(d, k, at(d, k, blip, "r:embed"))
+            if (blip > 0) then
+                s%image = target(d, k, at(d, k, blip, "r:embed"))
+                call picture_props(d, k, blip, s)
+            end if
         end if
         ! the text: master's, layout's and the shape's list styles over the
         ! master's title, body or other style over the presentation's
