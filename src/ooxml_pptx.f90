@@ -56,8 +56,11 @@ module ooxml_pptx
         type(level_t) :: lvl(9)
     end type style9_t
 
-    type, extends(document_t) :: pptx_t
-        !! A PowerPoint presentation: the common model with its package.
+    type, extends(editable_t) :: pptx_t
+        !! A PowerPoint presentation: the common model with its package. Its
+        !! text is edited through fortdoc_edit's interface (in
+        !! ooxml_pptx_editable): an edit patches the slide part and the deck
+        !! is read again from the package.
         type(package_t) :: pkg
         type(xpart_t), allocatable :: parts(:)
         integer :: n_parts = 0
@@ -67,7 +70,118 @@ module ooxml_pptx
         integer :: slide_number = 0
     contains
         procedure :: image => pptx_image
+        procedure :: insert => pptx_e_insert
+        procedure :: delete => pptx_e_delete
+        procedure :: split => pptx_e_split
+        procedure :: format => pptx_e_format
+        procedure :: para_style => pptx_e_para_style
+        procedure :: para_prop => pptx_e_para_prop
+        procedure :: list => pptx_e_list
+        procedure :: review => pptx_e_review
+        procedure :: insert_picture => pptx_e_insert_picture
+        procedure :: insert_table => pptx_e_insert_table
+        procedure :: insert_row => pptx_e_insert_row
+        procedure :: delete_row => pptx_e_delete_row
+        procedure :: save => pptx_e_save
+        procedure :: part_count => pptx_e_n_parts
+        procedure :: part_text => pptx_e_part
+        procedure :: restore => pptx_e_restore
     end type pptx_t
+
+    interface
+        module subroutine pptx_e_insert(d, at, text, st, author)
+            class(pptx_t), intent(inout) :: d
+            type(edit_place_t), intent(in) :: at
+            character(*), intent(in) :: text
+            type(status_t), intent(out) :: st
+            character(*), intent(in), optional :: author
+        end subroutine pptx_e_insert
+        module subroutine pptx_e_delete(d, from, to, st, author)
+            class(pptx_t), intent(inout) :: d
+            type(edit_place_t), intent(in) :: from, to
+            type(status_t), intent(out) :: st
+            character(*), intent(in), optional :: author
+        end subroutine pptx_e_delete
+        module subroutine pptx_e_split(d, at, st, author)
+            class(pptx_t), intent(inout) :: d
+            type(edit_place_t), intent(in) :: at
+            type(status_t), intent(out) :: st
+            character(*), intent(in), optional :: author
+        end subroutine pptx_e_split
+        module subroutine pptx_e_format(d, from, to, prop, value, st)
+            class(pptx_t), intent(inout) :: d
+            type(edit_place_t), intent(in) :: from, to
+            integer, intent(in) :: prop
+            character(*), intent(in) :: value
+            type(status_t), intent(out) :: st
+        end subroutine pptx_e_format
+        module subroutine pptx_e_para_style(d, para, style, st)
+            class(pptx_t), intent(inout) :: d
+            integer, intent(in) :: para
+            character(*), intent(in) :: style
+            type(status_t), intent(out) :: st
+        end subroutine pptx_e_para_style
+        module subroutine pptx_e_para_prop(d, para, prop, value, st)
+            class(pptx_t), intent(inout) :: d
+            integer, intent(in) :: para, prop
+            character(*), intent(in) :: value
+            type(status_t), intent(out) :: st
+        end subroutine pptx_e_para_prop
+        module subroutine pptx_e_list(d, first, last, kind, st)
+            class(pptx_t), intent(inout) :: d
+            integer, intent(in) :: first, last
+            character(*), intent(in) :: kind
+            type(status_t), intent(out) :: st
+        end subroutine pptx_e_list
+        module subroutine pptx_e_review(d, accept, first, last, st)
+            class(pptx_t), intent(inout) :: d
+            logical, intent(in) :: accept
+            integer, intent(in) :: first, last
+            type(status_t), intent(out) :: st
+        end subroutine pptx_e_review
+        module subroutine pptx_e_insert_picture(d, at, bytes, ext, cx, cy, st)
+            class(pptx_t), intent(inout) :: d
+            type(edit_place_t), intent(in) :: at
+            integer(int8), intent(in) :: bytes(:)
+            character(*), intent(in) :: ext
+            integer(int64), intent(in) :: cx, cy
+            type(status_t), intent(out) :: st
+        end subroutine pptx_e_insert_picture
+        module subroutine pptx_e_insert_table(d, para, rows, cols, st)
+            class(pptx_t), intent(inout) :: d
+            integer, intent(in) :: para, rows, cols
+            type(status_t), intent(out) :: st
+        end subroutine pptx_e_insert_table
+        module subroutine pptx_e_insert_row(d, para, below, st)
+            class(pptx_t), intent(inout) :: d
+            integer, intent(in) :: para
+            logical, intent(in) :: below
+            type(status_t), intent(out) :: st
+        end subroutine pptx_e_insert_row
+        module subroutine pptx_e_delete_row(d, para, st)
+            class(pptx_t), intent(inout) :: d
+            integer, intent(in) :: para
+            type(status_t), intent(out) :: st
+        end subroutine pptx_e_delete_row
+        module subroutine pptx_e_save(d, path, st)
+            class(pptx_t), intent(in) :: d
+            character(*), intent(in) :: path
+            type(status_t), intent(out) :: st
+        end subroutine pptx_e_save
+        module integer function pptx_e_n_parts(d)
+            class(pptx_t), intent(in) :: d
+        end function pptx_e_n_parts
+        module subroutine pptx_e_part(d, k, name, text)
+            class(pptx_t), intent(in) :: d
+            integer, intent(in) :: k
+            character(len=:), allocatable, intent(out) :: name, text
+        end subroutine pptx_e_part
+        module subroutine pptx_e_restore(d, name, text, st)
+            class(pptx_t), intent(inout) :: d
+            character(*), intent(in) :: name, text
+            type(status_t), intent(out) :: st
+        end subroutine pptx_e_restore
+    end interface
 
 contains
 
@@ -94,11 +208,33 @@ contains
         integer(int8), intent(in) :: bytes(:)
         type(pptx_t), intent(out) :: d
         type(status_t), intent(out) :: st
+        call package_open(bytes, d%pkg, st)
+        if (.not. st%ok()) return
+        call pptx_load(d, st)
+    end subroutine pptx_open
+
+    subroutine pptx_reload(d, st)
+        !! The model read again from the package with its replaced parts.
+        type(pptx_t), intent(inout) :: d
+        type(status_t), intent(out) :: st
+        type(package_t), allocatable :: pkg
+        allocate (pkg, source=d%pkg)
+        call clear(d)
+        d%pkg = pkg
+        call pptx_load(d, st)
+    contains
+        subroutine clear(e)
+            type(pptx_t), intent(out) :: e
+        end subroutine clear
+    end subroutine pptx_reload
+
+    subroutine pptx_load(d, st)
+        !! The model of the package d%pkg.
+        type(pptx_t), intent(inout) :: d
+        type(status_t), intent(out) :: st
         character(len=:), allocatable :: main
         integer :: pres, root, c, k, j
         type(style9_t) :: defaults
-        call package_open(bytes, d%pkg, st)
-        if (.not. st%ok()) return
         call package_main(d%pkg, main, st)
         if (.not. st%ok()) return
         allocate (d%parts(8), d%slides(0), d%body(0), d%sections(0))
@@ -124,7 +260,7 @@ contains
             k = d%parts(pres)%xml%nodes(k)%next
         end do
         st = status_t()
-    end subroutine pptx_open
+    end subroutine pptx_load
 
     ! --- parts ---------------------------------------------------------------
 
