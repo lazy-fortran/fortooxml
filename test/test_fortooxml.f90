@@ -41,6 +41,7 @@ program test_fortooxml
     call check_slide_numbers()
     call check_slide_builds()
     call check_slide_table()
+    call check_slide_edits()
     call check_workbook()
     call check_chart()
     call check_helpy()
@@ -1973,6 +1974,82 @@ contains
             d%tables(t)%rows(2)%cells(1)%tc%edge(EDGE_BOTTOM)%color == int(z'FF0000') .and. &
             d%tables(t)%rows(2)%cells(1)%tc%edge(EDGE_BOTTOM)%size == 16, "a cell's own bottom line of 2 pt")
     end subroutine check_slide_table
+
+    subroutine check_slide_edits()
+        !! A slide's text edited through fortdoc_edit's interface: typing
+        !! into a bold run keeps it bold, part of it made regular splits the
+        !! run, a paragraph split and joined again, centred, numbered, and the
+        !! deck saved and read back as edited.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        use fortdoc, only: edit_place_t, doc_para_text, PROP_BOLD, PARA_ALIGN, ALIGN_CENTER
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d, back
+        type(status_t) :: st
+        integer :: q, r
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>' // &
+            '<a:off x="914400" y="457200"/><a:ext cx="4572000" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/>' // &
+            '</p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en-US" sz="2400" b="1"/><a:t>Hello</a:t>' // &
+            '</a:r><a:endParaRPr lang="en-US"/></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        call check(st%ok(), "a slide to edit opens")
+        if (.not. st%ok()) return
+        q = 1
+        r = d%paras(q)%first_run
+        call d%insert(edit_place_t(q, r, 5), " world & co", st)
+        call check(st%ok() .and. doc_para_text(d, 1) == "Hello world & co" .and. &
+            d%runs(d%paras(1)%first_run)%rp%bold == 1, "typing into a bold run")
+        r = d%paras(1)%first_run
+        call d%format(edit_place_t(1, r, 6), edit_place_t(1, r, 11), PROP_BOLD, "off", st)
+        call check(st%ok() .and. d%paras(1)%n_runs == 3 .and. doc_para_text(d, 1) == "Hello world & co", &
+            "part of a run made regular: three runs")
+        if (d%paras(1)%n_runs == 3) call check(d%runs(d%paras(1)%first_run + 1)%rp%bold == 0 .and. &
+            d%runs(d%paras(1)%first_run + 1)%text == "world" .and. d%runs(d%paras(1)%first_run + 2)%rp%bold == 1, &
+            "the middle run regular, the others bold")
+        r = d%paras(1)%first_run
+        call d%split(edit_place_t(1, r, 5), st)
+        call check(st%ok() .and. d%n_paras >= 2 .and. doc_para_text(d, 1) == "Hello" .and. &
+            doc_para_text(d, 2) == " world & co", "a paragraph split")
+        call d%delete(edit_place_t(1, d%paras(1)%first_run, 5), edit_place_t(2, d%paras(2)%first_run, 0), st)
+        call check(st%ok() .and. doc_para_text(d, 1) == "Hello world & co", "and joined again")
+        call d%para_prop(1, PARA_ALIGN, "center", st)
+        call check(st%ok() .and. d%paras(1)%pp%align == ALIGN_CENTER, "a paragraph centred")
+        call d%list(1, 1, "number", st)
+        call check(st%ok() .and. label_of(d, 1) == "1.", "a paragraph numbered")
+        call d%save("build/slide_edits.pptx", st)
+        call pptx_open_file("build/slide_edits.pptx", back, st)
+        call check(st%ok() .and. doc_para_text(back, 1) == "Hello world & co" .and. label_of(back, 1) == "1." &
+            .and. back%paras(1)%pp%align == ALIGN_CENTER, "the edited deck saved and read back")
+    end subroutine check_slide_edits
+
+    function label_of(d, q) result(s)
+        !! Paragraph q's list label, "" without one.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: q
+        character(len=:), allocatable :: s
+        s = ""
+        if (q > d%n_paras) return
+        if (allocated(d%paras(q)%label)) s = d%paras(q)%label
+    end function label_of
 
     subroutine check_workbook()
         !! Excel's number formats on known values, and a workbook of one sheet
