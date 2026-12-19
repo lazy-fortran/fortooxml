@@ -1687,7 +1687,7 @@ contains
         tbl = path(d, k, gf, [character(12) :: "graphic", "graphicData", "tbl"])
         x = xfrm(d, k, gf)
         if (tbl == 0 .or. x == 0) return
-        ! the table style: tblPr's id, else the deck's default
+        ! the table style: tblPr's id
         pr = child(d, k, tbl, "tblPr")
         flag = .false.
         if (pr > 0) flag = [at(d, k, pr, "firstRow") == "1", at(d, k, pr, "lastRow") == "1", &
@@ -1701,7 +1701,9 @@ contains
                 j = child(d, k, pr, "tableStyleId")
                 if (j > 0) id = trim(xml_content(d%parts(k)%xml, j))
             end if
-            if (len(id) == 0) id = at(d, ts, d%parts(ts)%xml%root, "def")
+            ! a table without a style id has none (PowerPoint draws it plain);
+            ! a table without tblPr takes the deck's default
+            if (pr == 0) id = at(d, ts, d%parts(ts)%xml%root, "def")
             j = d%parts(ts)%xml%nodes(d%parts(ts)%xml%root)%first
             do while (j > 0)
                 if (d%parts(ts)%xml%nodes(j)%kind == XML_ELEMENT) then
