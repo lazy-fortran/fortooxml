@@ -40,6 +40,7 @@ program test_fortooxml
     call check_slide_diagram()
     call check_slide_numbers()
     call check_slide_builds()
+    call check_slide_table()
     call check_workbook()
     call check_chart()
     call check_helpy()
@@ -1897,6 +1898,81 @@ contains
         write (t, '(i0)') n
         s = trim(t)
     end function timing_num
+
+    subroutine check_slide_table()
+        !! A table of two rows on a slide with the deck's table style: the
+        !! frame, the grid in twips, the header row's fill and bold white
+        !! text from the style, a banded row's fill, a cell spanning two
+        !! columns, and a cell's own margin and bottom line.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        use fortdoc, only: SHAPE_TABLE, EDGE_LEFT, EDGE_BOTTOM, BORDER_SINGLE
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d
+        type(status_t) :: st
+        integer :: sh, t, q
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/tableStyles.xml", str_to_bytes('<a:tblStyleLst xmlns:a="http://schemas.' // &
+            'openxmlformats.org/drawingml/2006/main" def="{S1}"><a:tblStyle styleId="{S1}" styleName="Test">' // &
+            '<a:wholeTbl><a:tcStyle><a:fill><a:solidFill><a:srgbClr val="EEEEEE"/></a:solidFill></a:fill>' // &
+            '</a:tcStyle></a:wholeTbl><a:band1H><a:tcStyle><a:fill><a:solidFill><a:srgbClr val="CCCCCC"/>' // &
+            '</a:solidFill></a:fill></a:tcStyle></a:band1H><a:firstRow><a:tcTxStyle b="on"><a:srgbClr ' // &
+            'val="FFFFFF"/></a:tcTxStyle><a:tcStyle><a:fill><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill>' // &
+            '</a:fill></a:tcStyle></a:firstRow></a:tblStyle></a:tblStyleLst>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // &
+            '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/>' // &
+            '</p:nvGraphicFramePr><p:xfrm><a:off x="914400" y="914400"/><a:ext cx="3048000" cy="741680"/>' // &
+            '</p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">' // &
+            '<a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid><a:gridCol w="1524000"/><a:gridCol ' // &
+            'w="1524000"/></a:tblGrid><a:tr h="370840"><a:tc gridSpan="2"><a:txBody><a:bodyPr/><a:p><a:r>' // &
+            '<a:t>Head</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc><a:tc hMerge="1"><a:txBody><a:bodyPr/>' // &
+            '<a:p/></a:txBody><a:tcPr/></a:tc></a:tr><a:tr h="370840"><a:tc><a:txBody><a:bodyPr/><a:p><a:r>' // &
+            '<a:t>a</a:t></a:r></a:p></a:txBody><a:tcPr marL="182880"><a:lnB w="25400"><a:solidFill>' // &
+            '<a:srgbClr val="FF0000"/></a:solidFill></a:lnB></a:tcPr></a:tc><a:tc><a:txBody><a:bodyPr/><a:p>' // &
+            '<a:r><a:t>b</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData>' // &
+            '</a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>'))
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        call check(st%ok(), "a slide with a table opens")
+        if (.not. st%ok()) return
+        call check(size(d%slides(1)%shapes) == 1, "the table's frame a shape")
+        if (size(d%slides(1)%shapes) /= 1) return
+        sh = d%slides(1)%shapes(1)
+        t = d%shapes(sh)%table
+        call check(d%shapes(sh)%kind == SHAPE_TABLE .and. d%shapes(sh)%x == 914400 .and. t > 0, &
+            "a table shape at its frame")
+        if (t <= 0) return
+        call check(all(d%tables(t)%grid == [2400, 2400]) .and. size(d%tables(t)%rows) == 2, &
+            "its grid of 2400 twips a column and two rows")
+        if (size(d%tables(t)%rows) /= 2) return
+        call check(size(d%tables(t)%rows(1)%cells) == 1 .and. d%tables(t)%rows(1)%cells(1)%span == 2, &
+            "a header cell spanning both columns")
+        q = d%blocks(d%tables(t)%rows(1)%cells(1)%blocks(1))%index
+        call check(d%tables(t)%rows(1)%cells(1)%fill == int(z'0000FF') .and. &
+            d%runs(d%paras(q)%first_run)%rp%bold == 1 .and. d%runs(d%paras(q)%first_run)%rp%color == &
+            int(z'FFFFFF'), "the first row's fill and bold white text from the style")
+        call check(d%tables(t)%rows(2)%cells(1)%fill == int(z'CCCCCC') .and. &
+            d%tables(t)%rows(2)%cells(1)%tc%margin(EDGE_LEFT) == 288, "a banded row's fill, a cell's margin")
+        call check(d%tables(t)%rows(2)%cells(1)%tc%edge(EDGE_BOTTOM)%style == BORDER_SINGLE .and. &
+            d%tables(t)%rows(2)%cells(1)%tc%edge(EDGE_BOTTOM)%color == int(z'FF0000') .and. &
+            d%tables(t)%rows(2)%cells(1)%tc%edge(EDGE_BOTTOM)%size == 16, "a cell's own bottom line of 2 pt")
+    end subroutine check_slide_table
 
     subroutine check_workbook()
         !! Excel's number formats on known values, and a workbook of one sheet

@@ -776,6 +776,7 @@ contains
                     end if
                 case ("graphicFrame")
                     sh = chart_frame(d, k, c, tf)
+                    if (sh == 0) sh = table_frame(d, k, c, tf, defaults)
                     if (sh > 0) then
                         list = [list, sh]
                     else
@@ -1073,6 +1074,279 @@ contains
         end if
         s%gray = child(d, k, blip, "grayscl") > 0
     end subroutine picture_props
+
+    integer function table_frame(d, k, gf, tf, defaults) result(sh)
+        !! A graphic frame holding a table: a shape of SHAPE_TABLE whose one
+        !! block is the table, laid out as Word tables are, with the deck's
+        !! table style (wholeTbl, bands, first and last rows and columns, in
+        !! that order of precedence) under the cells' own properties.
+        type(pptx_t), intent(inout) :: d
+        integer, intent(in) :: k, gf
+        real(8), intent(in) :: tf(4)
+        type(style9_t), intent(in) :: defaults
+        type(shape_t) :: s, cs
+        type(style9_t) :: st9
+        type(status_t) :: st
+        integer :: tbl, x, pr, sty, ts, t, g, r, c, tr, tc, nrows, ncols, col, j, n, txt, cp, e
+        integer, allocatable :: spans(:)
+        logical :: flag(6)
+        character(len=:), allocatable :: id
+        type(row_t) :: row
+        type(cell_t) :: cell
+        sh = 0
+        tbl = path(d, k, gf, [character(12) :: "graphic", "graphicData", "tbl"])
+        x = xfrm(d, k, gf)
+        if (tbl == 0 .or. x == 0) return
+        ! the table style: tblPr's id, else the deck's default
+        pr = child(d, k, tbl, "tblPr")
+        flag = .false.
+        if (pr > 0) flag = [at(d, k, pr, "firstRow") == "1", at(d, k, pr, "lastRow") == "1", &
+            at(d, k, pr, "firstCol") == "1", at(d, k, pr, "lastCol") == "1", at(d, k, pr, "bandRow") == "1", &
+            at(d, k, pr, "bandCol") == "1"]
+        sty = 0
+        ts = part_of(d, "ppt/tableStyles.xml", st)
+        if (ts > 0) then
+            id = ""
+            if (pr > 0) then
+                j = child(d, k, pr, "tableStyleId")
+                if (j > 0) id = trim(xml_content(d%parts(k)%xml, j))
+            end if
+            if (len(id) == 0) id = at(d, ts, d%parts(ts)%xml%root, "def")
+            j = d%parts(ts)%xml%nodes(d%parts(ts)%xml%root)%first
+            do while (j > 0)
+                if (d%parts(ts)%xml%nodes(j)%kind == XML_ELEMENT) then
+                    if (at(d, ts, j, "styleId") == id) then
+                        sty = j
+                        exit
+                    end if
+                end if
+                j = d%parts(ts)%xml%nodes(j)%next
+            end do
+        end if
+        t = doc_add_table(d)
+        d%compat = max(d%compat, 15)
+        if (.not. allocated(d%tables(t)%grid)) allocate (d%tables(t)%grid(0))
+        if (.not. allocated(d%tables(t)%rows)) allocate (d%tables(t)%rows(0))
+        g = path(d, k, tbl, [character(8) :: "tblGrid"])
+        if (g > 0) then
+            c = d%parts(k)%xml%nodes(g)%first
+            do while (c > 0)
+                if (d%parts(k)%xml%nodes(c)%kind == XML_ELEMENT) then
+                    if (xml_local(d%parts(k)%xml, c) == "gridCol") d%tables(t)%grid = [d%tables(t)%grid, &
+                        nint(num(at(d, k, c, "w")) * tf(3) / 635.0)]
+                end if
+                c = d%parts(k)%xml%nodes(c)%next
+            end do
+        end if
+        ncols = size(d%tables(t)%grid)
+        d%tables(t)%width_type = WIDTH_TWIPS
+        d%tables(t)%width = sum(d%tables(t)%grid)
+        d%tables(t)%fixed = .true.
+        ! rows: count them first for the last row and the bands
+        nrows = 0
+        tr = d%parts(k)%xml%nodes(tbl)%first
+        do while (tr > 0)
+            if (d%parts(k)%xml%nodes(tr)%kind == XML_ELEMENT) then
+                if (xml_local(d%parts(k)%xml, tr) == "tr") nrows = nrows + 1
+            end if
+            tr = d%parts(k)%xml%nodes(tr)%next
+        end do
+        allocate (spans(max(1, ncols)))
+        spans = 0
+        r = 0
+        tr = d%parts(k)%xml%nodes(tbl)%first
+        do while (tr > 0)
+            if (d%parts(k)%xml%nodes(tr)%kind == XML_ELEMENT) then
+                if (xml_local(d%parts(k)%xml, tr) == "tr") then
+                    r = r + 1
+                    row = row_t()
+                    allocate (row%cells(0))
+                    row%height = nint(num(at(d, k, tr, "h")) * tf(4) / 635.0)
+                    col = 0
+                    tc = d%parts(k)%xml%nodes(tr)%first
+                    do while (tc > 0)
+                        if (d%parts(k)%xml%nodes(tc)%kind == XML_ELEMENT) then
+                            if (xml_local(d%parts(k)%xml, tc) == "tc") then
+                                col = col + 1
+                                if (at(d, k, tc, "hMerge") /= "1") then
+                                    call read_cell(r, col)
+                                    row%cells = [row%cells, cell]
+                                end if
+                            end if
+                        end if
+                        tc = d%parts(k)%xml%nodes(tc)%next
+                    end do
+                    d%tables(t)%rows = [d%tables(t)%rows, row]
+                end if
+            end if
+            tr = d%parts(k)%xml%nodes(tr)%next
+        end do
+        s%kind = SHAPE_TABLE
+        s%x = nint(tf(1) + tf(3) * num(at(d, k, child(d, k, x, "off"), "x")), int64)
+        s%y = nint(tf(2) + tf(4) * num(at(d, k, child(d, k, x, "off"), "y")), int64)
+        s%cx = nint(tf(3) * num(at(d, k, child(d, k, x, "ext"), "cx")), int64)
+        s%cy = nint(tf(4) * num(at(d, k, child(d, k, x, "ext"), "cy")), int64)
+        s%insets = 0
+        s%table = t
+        allocate (s%blocks(0))
+        call doc_add_block(d, BLOCK_TABLE, t, s%blocks)
+        call nv_props(d, k, gf, s%id, s%name)
+        sh = doc_add_shape(d, s)
+    contains
+        subroutine read_cell(r, col)
+            !! Cell `col` of row r into `cell`: style, then its own tcPr.
+            integer, intent(in) :: r, col
+            character(len=16), parameter :: PARTS(9) = [character(16) :: "wholeTbl", "band1V", "band2V", &
+                "band1H", "band2H", "lastCol", "firstCol", "lastRow", "firstRow"]
+            logical :: use(9)
+            integer :: q, sp, tcpr, j2, color, bold
+            cell = cell_t()
+            cell%col = col
+            cell%span = max(1, nint(num(at(d, k, tc, "gridSpan"))))
+            if (num(at(d, k, tc, "rowSpan")) > 1) cell%vmerge = VMERGE_RESTART
+            if (at(d, k, tc, "vMerge") == "1") cell%vmerge = VMERGE_CONTINUE
+            cell%tc%margin = [72, 144, 72, 144]
+            cell%tc%valign = CELL_TOP
+            cell%tc%fill = -1
+            ! which parts of the style apply, from lowest precedence up
+            use = .false.
+            use(1) = .true.
+            if (flag(6)) then
+                n = col - merge(1, 0, flag(3))
+                use(2) = mod(n, 2) == 1 .and. n >= 1
+                use(3) = mod(n, 2) == 0 .and. n >= 1
+            end if
+            if (flag(5)) then
+                n = r - merge(1, 0, flag(1))
+                use(4) = mod(n, 2) == 1 .and. n >= 1 .and. .not. (flag(2) .and. r == nrows)
+                use(5) = mod(n, 2) == 0 .and. n >= 1 .and. .not. (flag(2) .and. r == nrows)
+            end if
+            use(6) = flag(4) .and. col + cell%span - 1 >= ncols
+            use(7) = flag(3) .and. col == 1
+            use(8) = flag(2) .and. r == nrows
+            use(9) = flag(1) .and. r == 1
+            color = -1
+            bold = UNSET
+            do q = 1, 9
+                if (.not. use(q) .or. sty == 0) cycle
+                sp = child(d, ts, sty, trim(PARTS(q)))
+                if (sp == 0) cycle
+                call style_part(sp, q == 1, r, col, color, bold)
+            end do
+            ! the cell's own properties
+            tcpr = child(d, k, tc, "tcPr")
+            if (tcpr > 0) then
+                if (xml_has_attr(d%parts(k)%xml, tcpr, "marL")) cell%tc%margin(EDGE_LEFT) = &
+                    nint(num(at(d, k, tcpr, "marL")) / 635.0)
+                if (xml_has_attr(d%parts(k)%xml, tcpr, "marR")) cell%tc%margin(EDGE_RIGHT) = &
+                    nint(num(at(d, k, tcpr, "marR")) / 635.0)
+                if (xml_has_attr(d%parts(k)%xml, tcpr, "marT")) cell%tc%margin(EDGE_TOP) = &
+                    nint(num(at(d, k, tcpr, "marT")) / 635.0)
+                if (xml_has_attr(d%parts(k)%xml, tcpr, "marB")) cell%tc%margin(EDGE_BOTTOM) = &
+                    nint(num(at(d, k, tcpr, "marB")) / 635.0)
+                select case (at(d, k, tcpr, "anchor"))
+                case ("ctr"); cell%tc%valign = CELL_CENTER
+                case ("b"); cell%tc%valign = CELL_BOTTOM
+                end select
+                j2 = child(d, k, tcpr, "solidFill")
+                if (j2 > 0) cell%tc%fill = color_of(d, k, j2)
+                if (child(d, k, tcpr, "noFill") > 0) cell%tc%fill = -1
+                call own_edge("lnL", EDGE_LEFT)
+                call own_edge("lnR", EDGE_RIGHT)
+                call own_edge("lnT", EDGE_TOP)
+                call own_edge("lnB", EDGE_BOTTOM)
+            end if
+            cell%fill = cell%tc%fill
+            ! the text, in the style's colour and weight under its own
+            st9 = defaults
+            do j2 = 1, 9
+                if (color >= 0) st9%lvl(j2)%rp%color = color
+                if (bold /= UNSET) st9%lvl(j2)%rp%bold = bold
+            end do
+            cs = shape_t()
+            allocate (cs%blocks(0))
+            txt = child(d, k, tc, "txBody")
+            if (txt > 0) call paragraphs(d, k, txt, st9, cs)
+            cell%blocks = cs%blocks
+        end subroutine read_cell
+
+        subroutine style_part(sp, whole, r, col, color, bold)
+            !! One part of the table style on the cell: its text colour and
+            !! weight, fill and borders (the whole table's outer edges on the
+            !! cells at the table's edge, its inside lines on the others).
+            integer, intent(in) :: sp, r, col
+            logical, intent(in) :: whole
+            integer, intent(inout) :: color, bold
+            integer :: tx, tcs, f, b
+            tx = child(d, ts, sp, "tcTxStyle")
+            if (tx > 0) then
+                if (at(d, ts, tx, "b") == "on") bold = 1
+                if (at(d, ts, tx, "b") == "off") bold = 0
+                cp = d%parts(ts)%xml%nodes(tx)%first
+                do while (cp > 0)
+                    if (d%parts(ts)%xml%nodes(cp)%kind == XML_ELEMENT) then
+                        select case (xml_local(d%parts(ts)%xml, cp))
+                        case ("schemeClr", "srgbClr", "prstClr", "sysClr")
+                            color = color_of(d, ts, cp)
+                        end select
+                    end if
+                    cp = d%parts(ts)%xml%nodes(cp)%next
+                end do
+            end if
+            tcs = child(d, ts, sp, "tcStyle")
+            if (tcs == 0) return
+            f = path(d, ts, tcs, [character(10) :: "fill", "solidFill"])
+            if (f > 0) cell%tc%fill = color_of(d, ts, f)
+            if (path(d, ts, tcs, [character(10) :: "fill", "noFill"]) > 0) cell%tc%fill = -1
+            b = child(d, ts, tcs, "tcBdr")
+            if (b == 0) return
+            if (whole) then
+                call style_edge(b, merge("left    ", "insideV ", col == 1), EDGE_LEFT)
+                call style_edge(b, merge("right   ", "insideV ", col + cell%span - 1 >= ncols), EDGE_RIGHT)
+                call style_edge(b, merge("top     ", "insideH ", r == 1), EDGE_TOP)
+                call style_edge(b, merge("bottom  ", "insideH ", r == nrows), EDGE_BOTTOM)
+            else
+                call style_edge(b, "left", EDGE_LEFT)
+                call style_edge(b, "right", EDGE_RIGHT)
+                call style_edge(b, "top", EDGE_TOP)
+                call style_edge(b, "bottom", EDGE_BOTTOM)
+            end if
+        end subroutine style_part
+
+        subroutine style_edge(bdr, name, edge)
+            integer, intent(in) :: bdr, edge
+            character(*), intent(in) :: name
+            integer :: side
+            side = child(d, ts, bdr, trim(name))
+            if (side == 0) return
+            call line_edge(ts, child(d, ts, side, "ln"), edge)
+        end subroutine style_edge
+
+        subroutine own_edge(name, edge)
+            character(*), intent(in) :: name
+            integer, intent(in) :: edge
+            integer :: ln
+            ln = child(d, k, child(d, k, tc, "tcPr"), name)
+            if (ln > 0) call line_edge(k, ln, edge)
+        end subroutine own_edge
+
+        subroutine line_edge(part, ln, edge)
+            !! An a:ln as a cell's border: none for noFill, else its width
+            !! and solid colour.
+            integer, intent(in) :: part, ln, edge
+            integer :: fill
+            if (ln <= 0) return
+            if (child(d, part, ln, "noFill") > 0) then
+                cell%tc%edge(edge) = border_t(style=BORDER_NONE)
+                return
+            end if
+            fill = child(d, part, ln, "solidFill")
+            if (fill == 0) return
+            cell%tc%edge(edge) = border_t(style=BORDER_SINGLE, size=max(1, nint(num(at(d, part, ln, "w")) / &
+                1587.5)), color=color_of(d, part, fill))
+            if (.not. xml_has_attr(d%parts(part)%xml, ln, "w")) cell%tc%edge(edge)%size = 8
+        end subroutine line_edge
+    end function table_frame
 
     integer function alternative(d, k, ac) result(x)
         !! The child of mc:AlternateContent ac whose shapes are read: the
