@@ -1003,18 +1003,38 @@ contains
 
     function sh_fill(c) result(s)
         !! A fill of colour c (RRGGBB, a theme colour or none), "" for the
-        !! theme's (no colour given).
+        !! theme's (no colour given). A theme colour may carry a share
+        !! towards white, as PowerPoint's "Lighter 80 %": accent1:80, or
+        !! towards black with a minus: tx1:-25; it follows the deck's theme.
         character(len=:), allocatable, intent(in) :: c
-        character(len=:), allocatable :: s
+        character(len=:), allocatable :: s, name
+        integer :: k, pct, ios
         s = ""
         if (.not. allocated(c)) return
         if (len(c) == 0) return
-        select case (c)
+        name = c
+        pct = 0
+        k = index(c, ":")
+        if (k > 0) then
+            name = c(:k - 1)
+            read (c(k + 1:), *, iostat=ios) pct
+            if (ios /= 0) pct = 0
+            pct = max(-100, min(100, pct))
+        end if
+        select case (name)
         case ("none")
             s = "<a:noFill/>"
         case ("accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "tx1", "tx2", "bg1", "bg2", &
             "dk1", "dk2", "lt1", "lt2", "hlink", "folHlink")
-            s = '<a:solidFill><a:schemeClr val="' // c // '"/></a:solidFill>'
+            if (pct > 0) then
+                s = '<a:solidFill><a:schemeClr val="' // name // '"><a:lumMod val="' // itoa(1000 * (100 - pct)) // &
+                    '"/><a:lumOff val="' // itoa(1000 * pct) // '"/></a:schemeClr></a:solidFill>'
+            else if (pct < 0) then
+                s = '<a:solidFill><a:schemeClr val="' // name // '"><a:lumMod val="' // itoa(1000 * (100 + pct)) // &
+                    '"/></a:schemeClr></a:solidFill>'
+            else
+                s = '<a:solidFill><a:schemeClr val="' // name // '"/></a:solidFill>'
+            end if
         case default
             s = '<a:solidFill><a:srgbClr val="' // sh_hex(c) // '"/></a:solidFill>'
         end select

@@ -2274,6 +2274,11 @@ contains
         call check(abs(d%shapes(j)%rotation - 90.0) < 1.0e-3 .and. abs(d%shapes(j)%cx - 2 * IN) < 2 .and. &
             d%shapes(j)%cy < 2 .and. abs(d%shapes(j)%x + d%shapes(j)%cx / 2 - 2 * IN) < 2 .and. &
             abs(d%shapes(j)%y + d%shapes(j)%cy / 2 - 3 * IN) < 2, "the connector routed again, bottom to top")
+        ! a theme colour 80 % lighter, as PowerPoint writes it
+        spec = shape_spec_t(x=4 * IN, y=6 * IN, cx=IN, cy=IN / 2, fill="accent1:80")
+        call d%shape_add(1, spec, j, st)
+        call check(st%ok() .and. index(slide_xml(d), '<a:schemeClr val="accent1"><a:lumMod val="20000"/>' // &
+            '<a:lumOff val="80000"/></a:schemeClr>') > 0, "a theme colour's tint")
         ! a text box: no style, PowerPoint's txBox mark
         spec = shape_spec_t(x=4 * IN, y=5 * IN, cx=IN, cy=IN / 2, text_box=.true.)
         spec%text = "label"
