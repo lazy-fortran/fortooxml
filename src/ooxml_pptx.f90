@@ -79,6 +79,8 @@ module ooxml_pptx
         ! a connector: straight, elbow or curved; arrowheads at its ends
         character(len=:), allocatable :: route
         logical :: head = .false., tail = .true.
+        ! the outline's dash (dash, dot, lgDash, sysDash, ...), else solid
+        character(len=:), allocatable :: dash
         ! the sides it leaves and enters by (top, bottom, left, right),
         ! else those that make the best way
         character(len=:), allocatable :: from_side, to_side
@@ -1921,7 +1923,10 @@ contains
             if (xml_has_attr(d%parts(k)%xml, ln, "w")) s%line_w = int(num(at(d, k, ln, "w")), int64)
             f = child(d, k, ln, "solidFill")
             if (f > 0) s%line = color_of(d, k, f)
-            ! arrowheads at the outline's start and end
+            ! its dash pattern and arrowheads
+            f = child(d, k, ln, "prstDash")
+            if (f > 0) s%dash = at(d, k, f, "val")
+            if (s%dash == "solid") s%dash = ""
             f = child(d, k, ln, "headEnd")
             if (f > 0) call line_end(f, s%head, s%head_w, s%head_len)
             f = child(d, k, ln, "tailEnd")
