@@ -1613,7 +1613,9 @@ contains
             'openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p14="http://schemas.microsoft.com/' // &
             'office/powerpoint/2010/main" Requires="p14"><p:contentPart r:id="rId3"/></mc:Choice><mc:Fallback>' // &
             '<p:pic><p:nvPicPr><p:cNvPr id="4" name="Ink"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill>' // &
-            '<a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm>' // &
+            '<a:blip r:embed="rId2"><a:alphaModFix amt="50000"/><a:lum bright="70000" contrast="-70000"/>' // &
+            '<a:grayscl/></a:blip><a:srcRect l="10000" r="25000" b="50000"/><a:stretch><a:fillRect/></a:stretch>' // &
+            '</p:blipFill><p:spPr><a:xfrm>' // &
             '<a:off x="4572000" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/>' // &
             '</p:spPr></p:pic></mc:Fallback></mc:AlternateContent></p:spTree></p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/_rels/slide1.xml.rels", str_to_bytes('<Relationships xmlns="http://schemas.' // &
@@ -1633,6 +1635,9 @@ contains
         sh = d%slides(1)%shapes(3)
         call check(d%shapes(sh)%kind == SHAPE_PICTURE .and. d%shapes(sh)%x == 4572000, &
             "ink drawn as the picture of its fallback")
+        call check(all(abs(d%shapes(sh)%crop - [0.1, 0.0, 0.25, 0.5]) < 1.0e-6) .and. &
+            d%shapes(sh)%bright == 70000 .and. d%shapes(sh)%contrast == -70000 .and. &
+            d%shapes(sh)%alpha == 50000 .and. d%shapes(sh)%gray, "a picture's crop, washout, opacity and grey")
         sh = d%slides(1)%shapes(2)
         call check(d%shapes(sh)%kind == SHAPE_CHART .and. d%shapes(sh)%y == 3657600 .and. &
             d%shapes(sh)%image == "ppt/charts/chart1.xml" .and. d%charts(d%shapes(sh)%chart)%kind == CHART_PIE, &
