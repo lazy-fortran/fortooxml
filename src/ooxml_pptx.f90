@@ -69,6 +69,8 @@ module ooxml_pptx
         integer(int64) :: line_w = SHAPE_UNSET
         real :: rotation = -1.0e30
         character(len=:), allocatable :: geometry, fill, line, text, name
+        ! its text's size in points, else the theme's
+        real :: text_size = 0.0
         ! a connector: straight, elbow or curved; arrowheads at its ends
         character(len=:), allocatable :: route
         logical :: head = .false., tail = .true.

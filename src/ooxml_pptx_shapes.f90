@@ -59,7 +59,7 @@ contains
             '<p:sp><p:nvSpPr><p:cNvPr id="' // itoa(id) // '" name="' // xml_escape(name) // '"/><p:cNvSpPr/>' // &
             '<p:nvPr/></p:nvSpPr><p:spPr>' // sh_xfrm(x, y, cx, cy, spec%rotation, .false., .false.) // &
             '<a:prstGeom prst="' // geom // '"><a:avLst/></a:prstGeom>' // sh_fill(spec%fill) // &
-            sh_ln(spec%line, spec%line_w, "") // '</p:spPr>' // SHAPE_STYLE // sh_text_body(spec%text) // '</p:sp>')], st)
+            sh_ln(spec%line, spec%line_w, "") // '</p:spPr>' // SHAPE_STYLE // sh_text_body(spec%text, spec%text_size) // '</p:sp>')], st)
     end subroutine pptx_shape_add
 
     module subroutine pptx_shape_set(d, slide, id, spec, st)
@@ -153,10 +153,10 @@ contains
             n = child(d, k, el, "txBody")
             if (n > 0) then
                 p = [p, sh_patch(d%parts(k)%xml%nodes(n)%open_lo, d%parts(k)%xml%nodes(n)%close_hi, &
-                    sh_text_body(spec%text))]
+                    sh_text_body(spec%text, spec%text_size))]
             else
                 p = [p, sh_patch(d%parts(k)%xml%nodes(el)%close_lo, d%parts(k)%xml%nodes(el)%close_lo - 1, &
-                    sh_text_body(spec%text))]
+                    sh_text_body(spec%text, spec%text_size))]
             end if
         end if
         if (size(p) == 0) then
@@ -1036,13 +1036,16 @@ contains
         s = s // ">" // sh_fill(c) // ends // "</a:ln>"
     end function sh_ln
 
-    function sh_text_body(text) result(s)
+    function sh_text_body(text, size) result(s)
         !! A shape's text, centred as PowerPoint centres a new shape's, a
-        !! paragraph per line.
+        !! paragraph per line, at `size` points (the theme's for 0).
         character(len=:), allocatable, intent(in) :: text
-        character(len=:), allocatable :: s, t
+        real, intent(in) :: size
+        character(len=:), allocatable :: s, t, rpr
         integer :: a, b
         s = '<p:txBody><a:bodyPr rtlCol="0" anchor="ctr"/><a:lstStyle/>'
+        rpr = '<a:rPr lang="en-US" dirty="0"/>'
+        if (size > 0.0) rpr = '<a:rPr lang="en-US" sz="' // itoa(nint(size * 100)) // '" dirty="0"/>'
         t = ""
         if (allocated(text)) t = text
         a = 1
@@ -1054,8 +1057,8 @@ contains
                 b = a + b - 1
             end if
             s = s // '<a:p><a:pPr algn="ctr"/>'
-            if (b > a) s = s // '<a:r><a:rPr lang="en-US" dirty="0"/><a:t>' // xml_escape(t(a:b - 1)) // '</a:t></a:r>'
-            s = s // '<a:endParaRPr lang="en-US" dirty="0"/></a:p>'
+            if (b > a) s = s // '<a:r>' // rpr // '<a:t>' // xml_escape(t(a:b - 1)) // '</a:t></a:r>'
+            s = s // '<a:endParaRPr' // rpr(7:) // '</a:p>'
             a = b + 1
             if (a > len(t)) exit
         end do
