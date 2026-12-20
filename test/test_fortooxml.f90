@@ -1832,7 +1832,9 @@ contains
             '<a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill>' // &
             '<a:srgbClr val="FFFFFF"/></a:solidFill><a:effectLst><a:outerShdw blurRad="50800" dist="38100" ' // &
             'dir="2700000" sx="102000" sy="98000"><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr>' // &
-            '</a:outerShdw></a:effectLst></p:spPr></p:sp></p:spTree></p:cSld></p:sld>'))
+            '</a:outerShdw><a:glow rad="63500"><a:srgbClr val="00FF00"/></a:glow><a:reflection stA="50000" ' // &
+            'endA="0" endPos="35000" dist="12700"/><a:softEdge rad="25400"/></a:effectLst></p:spPr></p:sp>' // &
+            '</p:spTree></p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/_rels/slide2.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
             'Type="' // RELS // 'image" Target="../media/sky.png"/></Relationships>'))
         call zip_finish(z, bytes)
@@ -1887,6 +1889,13 @@ contains
                 abs(sh%sy - 0.98) < 1e-4, "an outer shadow's colour, opacity, blur, distance, direction and size")
         end associate
         call check(d%shapes(d%slides(2)%shapes(5))%shadow%color == -1, "no shadow without one")
+        associate (r => d%shapes(d%slides(2)%shapes(6)))
+            call check(r%glow == int(z'00FF00') .and. abs(r%glow_radius - 5.0) < 1e-4 .and. &
+                abs(r%soft_edge - 2.0) < 1e-4, "a green glow of 5 pt and soft edges of 2 pt")
+            call check(abs(r%reflect_start - 0.5) < 1e-4 .and. abs(r%reflect_stop) < 1e-4 .and. &
+                abs(r%reflect_end - 0.35) < 1e-4 .and. abs(r%reflect_dist - 1.0) < 1e-4, &
+                "a reflection from half opacity to none over 35 %, 1 pt below")
+        end associate
         call check(d%shapes(d%slides(2)%shapes(5))%fill == -1 .and. d%shapes(d%slides(2)%shapes(5))%alpha == 36000, &
             "a picture fill replaces the style's colour fill, so a faded picture shows no colour behind it")
         call check(all(d%shapes(d%slides(2)%shapes(5))%duotone == [int(z'000080'), int(z'FFFF00')]), &

@@ -1369,12 +1369,12 @@ contains
         if (xml_has_attr(d%parts(k)%xml, e, "sy")) sh%sy = real(num(at(d, k, e, "sy"))) / 100000.0
     end function shadow_of
 
-    type(shadow_t) function style_shadow(d, n, ph) result(sh)
-        !! The shadow of the n-th effect style of the theme, its phClr ph.
+    subroutine style_effects(d, n, ph, s)
+        !! The effects of the n-th effect style of the theme on s, its phClr ph.
         type(pptx_t), intent(in) :: d
         integer, intent(in) :: n, ph
+        type(shape_t), intent(inout) :: s
         integer :: t, lst, e, j
-        sh = shadow_t()
         t = d%theme_part
         if (t <= 0 .or. n <= 0) return
         lst = path(d, t, d%parts(t)%xml%root, [character(14) :: "themeElements", "fmtScheme", "effectStyleLst"])
@@ -1385,13 +1385,49 @@ contains
             if (d%parts(t)%xml%nodes(e)%kind == XML_ELEMENT) then
                 j = j + 1
                 if (j == n) then
-                    if (child(d, t, e, "effectLst") > 0) sh = shadow_of(d, t, child(d, t, e, "effectLst"), ph)
+                    if (child(d, t, e, "effectLst") > 0) call effects_of(d, t, child(d, t, e, "effectLst"), ph, s)
                     return
                 end if
             end if
             e = d%parts(t)%xml%nodes(e)%next
         end do
-    end function style_shadow
+    end subroutine style_effects
+
+    subroutine effects_of(d, k, lst, ph, s)
+        !! Effect list `lst` of part k on s: its outer shadow, glow, soft
+        !! edges and reflection; a theme style's phClr is ph (-1 none).
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, lst, ph
+        type(shape_t), intent(inout) :: s
+        integer :: e
+        if (ph >= 0) then
+            s%shadow = shadow_of(d, k, lst, ph)
+        else
+            s%shadow = shadow_of(d, k, lst)
+        end if
+        e = child(d, k, lst, "glow")
+        if (e > 0) then
+            if (ph >= 0) then
+                s%glow = color_of(d, k, e, ph)
+            else
+                s%glow = color_of(d, k, e)
+            end if
+            s%glow_alpha = alpha_of(d, k, e)
+            s%glow_radius = real(num(at(d, k, e, "rad"))) / 12700.0
+        end if
+        e = child(d, k, lst, "softEdge")
+        if (e > 0) s%soft_edge = real(num(at(d, k, e, "rad"))) / 12700.0
+        e = child(d, k, lst, "reflection")
+        if (e > 0) then
+            s%reflect_start = 1.0
+            s%reflect_stop = 0.0
+            s%reflect_end = 1.0
+            if (xml_has_attr(d%parts(k)%xml, e, "stA")) s%reflect_start = real(num(at(d, k, e, "stA"))) / 100000.0
+            if (xml_has_attr(d%parts(k)%xml, e, "endA")) s%reflect_stop = real(num(at(d, k, e, "endA"))) / 100000.0
+            if (xml_has_attr(d%parts(k)%xml, e, "endPos")) s%reflect_end = real(num(at(d, k, e, "endPos"))) / 100000.0
+            s%reflect_dist = real(num(at(d, k, e, "dist"))) / 12700.0
+        end if
+    end subroutine effects_of
 
     subroutine style_fill(d, list, n, ph, c, g, image)
         !! The n-th fill of a theme's style list (fillStyleLst or
@@ -2447,13 +2483,14 @@ contains
                 end if
             end if
         end if
-        ! its shadow: the shape's own effects, else its style's from the theme
+        ! its shadow, glow, soft edges and reflection: the shape's own
+        ! effects, else its style's from the theme
         f = child(d, k, spr, "effectLst")
         if (f > 0) then
-            s%shadow = shadow_of(d, k, f)
+            call effects_of(d, k, f, -1, s)
         else
             f = path(d, k, sp, [character(9) :: "style", "effectRef"])
-            if (f > 0) s%shadow = style_shadow(d, int(num(at(d, k, f, "idx"))), color_of(d, k, f))
+            if (f > 0) call style_effects(d, int(num(at(d, k, f, "idx"))), color_of(d, k, f), s)
         end if
         s%line = -1
         ln = child(d, k, spr, "ln")
