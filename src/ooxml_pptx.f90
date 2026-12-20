@@ -1233,6 +1233,7 @@ contains
         first = d%n_shapes + 1
         call shapes_of(d, s, tree, sl%shapes, layout, master, defaults, .false., [0.0d0, 0.0d0, 1.0d0, 1.0d0])
         call read_builds(d, s, first, sl)
+        call media_autoplay()
         call read_transition()
         call read_notes()
         allocate (grown(size(d%slides) + 1))
@@ -1240,6 +1241,44 @@ contains
         grown(size(grown)) = sl
         call move_alloc(grown, d%slides)
     contains
+        subroutine media_autoplay()
+            !! Videos and sounds the slide starts by itself: a playFrom
+            !! command not of a click effect, in a group the slide's start
+            !! sets off (onBegin).
+            integer :: j, up, spid, q, n
+            character(len=:), allocatable :: kind
+            logical :: on_begin
+            do j = 1, size(d%parts(s)%xml%nodes)
+                if (d%parts(s)%xml%nodes(j)%kind /= XML_ELEMENT) cycle
+                if (xml_local(d%parts(s)%xml, j) /= "cmd") cycle
+                if (index(at(d, s, j, "cmd"), "playFrom") /= 1) cycle
+                q = path(d, s, j, [character(8) :: "cBhvr", "tgtEl", "spTgt"])
+                if (q <= 0) cycle
+                spid = nint(num(at(d, s, q, "spid")))
+                kind = ""
+                on_begin = .false.
+                up = d%parts(s)%xml%nodes(j)%parent
+                do while (up > 0)
+                    if (xml_local(d%parts(s)%xml, up) == "cTn") then
+                        if (len(kind) == 0) kind = at(d, s, up, "nodeType")
+                        q = child(d, s, up, "stCondLst")
+                        if (q > 0) q = d%parts(s)%xml%nodes(q)%first
+                        do while (q > 0)
+                            if (d%parts(s)%xml%nodes(q)%kind == XML_ELEMENT) then
+                                if (at(d, s, q, "evt") == "onBegin") on_begin = .true.
+                            end if
+                            q = d%parts(s)%xml%nodes(q)%next
+                        end do
+                    end if
+                    up = d%parts(s)%xml%nodes(up)%parent
+                end do
+                if (kind == "clickEffect" .or. .not. on_begin) cycle
+                do n = first, d%n_shapes
+                    if (d%shapes(n)%id == spid .and. allocated(d%shapes(n)%media)) d%shapes(n)%autoplay = .true.
+                end do
+            end do
+        end subroutine media_autoplay
+
         subroutine read_transition()
             !! p:transition, also inside mc:AlternateContent: its effect and
             !! duration (p14:dur, else its speed).
@@ -2535,6 +2574,7 @@ contains
             end if
         end if
         if (xml_local(d%parts(k)%xml, sp) == "pic") then
+            call media_of()
             s%kind = SHAPE_PICTURE
             blip = path(d, k, sp, [character(8) :: "blipFill", "blip"])
             if (blip > 0) then
@@ -2602,6 +2642,38 @@ contains
         end if
         n = doc_add_shape(d, s)
     contains
+        subroutine media_of()
+            !! A picture's video or sound: the part p14:media embeds, else
+            !! the one a:videoFile or a:audioFile links inside the deck.
+            integer :: nv, e, j
+            character(len=:), allocatable :: id
+            nv = path(d, k, sp, [character(8) :: "nvPicPr", "nvPr"])
+            if (nv <= 0) return
+            e = child(d, k, nv, "videoFile")
+            s%video = e > 0
+            if (e == 0) e = child(d, k, nv, "audioFile")
+            if (e == 0) return
+            id = at(d, k, e, "r:link")
+            ! the embedded copy PowerPoint 2010 and later keep
+            j = child(d, k, nv, "extLst")
+            if (j > 0) j = d%parts(k)%xml%nodes(j)%first
+            do while (j > 0)
+                if (d%parts(k)%xml%nodes(j)%kind == XML_ELEMENT) then
+                    if (child(d, k, j, "media") > 0) then
+                        if (xml_has_attr(d%parts(k)%xml, child(d, k, j, "media"), "r:embed")) &
+                            id = at(d, k, child(d, k, j, "media"), "r:embed")
+                    end if
+                end if
+                j = d%parts(k)%xml%nodes(j)%next
+            end do
+            do j = 1, size(d%parts(k)%rels)
+                if (d%parts(k)%rels(j)%id /= id) cycle
+                if (d%parts(k)%rels(j)%external) return
+                s%media = target(d, k, id)
+                return
+            end do
+        end subroutine media_of
+
         subroutine line_end(e, kind, w, length)
             !! An a:headEnd or a:tailEnd: its type, "" for none, and size.
             integer, intent(in) :: e
