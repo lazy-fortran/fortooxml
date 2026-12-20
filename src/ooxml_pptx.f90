@@ -28,6 +28,8 @@ module ooxml_pptx
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout"
     character(*), parameter :: REL_MASTER = &
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster"
+    character(*), parameter :: REL_NOTES = &
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide"
     character(*), parameter :: REL_THEME = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme"
     integer, parameter :: EMU_PER_TWIP = 635
 
@@ -1224,10 +1226,79 @@ contains
         first = d%n_shapes + 1
         call shapes_of(d, s, tree, sl%shapes, layout, master, defaults, .false., [0.0d0, 0.0d0, 1.0d0, 1.0d0])
         call read_builds(d, s, first, sl)
+        call read_transition()
+        call read_notes()
         allocate (grown(size(d%slides) + 1))
         grown(1:size(d%slides)) = d%slides
         grown(size(grown)) = sl
         call move_alloc(grown, d%slides)
+    contains
+        subroutine read_transition()
+            !! p:transition, also inside mc:AlternateContent: its effect and
+            !! duration (p14:dur, else its speed).
+            integer :: e, c, t
+            t = 0
+            e = d%parts(s)%xml%nodes(d%parts(s)%xml%root)%first
+            do while (e > 0 .and. t == 0)
+                if (d%parts(s)%xml%nodes(e)%kind == XML_ELEMENT) then
+                    select case (xml_local(d%parts(s)%xml, e))
+                    case ("transition")
+                        t = e
+                    case ("AlternateContent")
+                        c = path(d, s, e, [character(12) :: "Fallback", "transition"])
+                        if (c == 0) c = path(d, s, e, [character(12) :: "Choice", "transition"])
+                        t = c
+                    end select
+                end if
+                e = d%parts(s)%xml%nodes(e)%next
+            end do
+            if (t == 0) return
+            sl%transition = "cut"
+            c = d%parts(s)%xml%nodes(t)%first
+            do while (c > 0)
+                if (d%parts(s)%xml%nodes(c)%kind == XML_ELEMENT) then
+                    if (xml_local(d%parts(s)%xml, c) /= "sndAc" .and. xml_local(d%parts(s)%xml, c) /= "extLst") then
+                        sl%transition = xml_local(d%parts(s)%xml, c)
+                        exit
+                    end if
+                end if
+                c = d%parts(s)%xml%nodes(c)%next
+            end do
+            select case (at(d, s, t, "spd"))
+            case ("slow"); sl%transition_ms = 1000
+            case ("med"); sl%transition_ms = 750
+            case default; sl%transition_ms = 500
+            end select
+            if (len(at(d, s, t, "p14:dur")) > 0) sl%transition_ms = nint(num(at(d, s, t, "p14:dur")))
+        end subroutine read_transition
+
+        subroutine read_notes()
+            !! The text of the notes page's body placeholder as the slide's
+            !! notes.
+            integer :: np, tree, e, ph
+            type(shape_t) :: holder
+            type(status_t) :: st2
+            allocate (sl%notes(0))
+            np = part_of(d, target(d, s, "", REL_NOTES), st2)
+            if (np <= 0) return
+            tree = path(d, np, d%parts(np)%xml%root, [character(8) :: "cSld", "spTree"])
+            if (tree <= 0) return
+            e = d%parts(np)%xml%nodes(tree)%first
+            do while (e > 0)
+                if (d%parts(np)%xml%nodes(e)%kind == XML_ELEMENT) then
+                    ph = path(d, np, e, [character(8) :: "nvSpPr", "nvPr", "ph"])
+                    if (ph > 0) then
+                        if (at(d, np, ph, "type") == "body" .and. child(d, np, e, "txBody") > 0) then
+                            allocate (holder%blocks(0))
+                            call paragraphs(d, np, child(d, np, e, "txBody"), defaults, holder)
+                            sl%notes = holder%blocks
+                            return
+                        end if
+                    end if
+                end if
+                e = d%parts(np)%xml%nodes(e)%next
+            end do
+        end subroutine read_notes
     end subroutine read_slide
 
     subroutine colour_map(d, master)
@@ -1796,6 +1867,31 @@ contains
             s%contrast = nint(num(at(d, k, c, "contrast")))
         end if
         s%gray = child(d, k, blip, "grayscl") > 0
+        c = child(d, k, blip, "duotone")
+        if (c > 0) s%duotone = two_colours(c)
+        c = child(d, k, blip, "clrChange")
+        if (c > 0) then
+            s%recolour(1) = color_of(d, k, child(d, k, c, "clrFrom"))
+            s%recolour(2) = color_of(d, k, child(d, k, c, "clrTo"))
+            ! a colour changed into a transparent one is cut out
+            if (alpha_of(d, k, child(d, k, c, "clrTo")) == 0) s%recolour(2) = -1
+        end if
+    contains
+        function two_colours(e) result(rgb)
+            !! The first two colour elements of e.
+            integer, intent(in) :: e
+            integer :: rgb(2), j, n
+            rgb = -1
+            n = 0
+            j = d%parts(k)%xml%nodes(e)%first
+            do while (j > 0 .and. n < 2)
+                if (d%parts(k)%xml%nodes(j)%kind == XML_ELEMENT) then
+                    n = n + 1
+                    rgb(n) = color_of(d, k, j)
+                end if
+                j = d%parts(k)%xml%nodes(j)%next
+            end do
+        end function two_colours
     end subroutine picture_props
 
     integer function table_frame(d, k, gf, tf, defaults) result(sh)
@@ -2496,6 +2592,14 @@ contains
         end select
         v = at(d, k, b, "wrap")
         if (len(v) > 0) s%wrap = v /= "none"
+        v = at(d, k, b, "vert")
+        select case (v)
+        case ("horz"); s%text_turn = 0
+        case ("vert", "eaVert", "wordArtVertRtl"); s%text_turn = 90
+        case ("vert270"); s%text_turn = 270
+        end select
+        if (xml_has_attr(d%parts(k)%xml, b, "numCol")) s%columns = max(1, nint(num(at(d, k, b, "numCol"))))
+        if (xml_has_attr(d%parts(k)%xml, b, "spcCol")) s%column_gap = int(num(at(d, k, b, "spcCol")), int64)
         f = child(d, k, b, "normAutofit")
         if (f > 0) then
             if (xml_has_attr(d%parts(k)%xml, f, "fontScale")) s%font_scale = real(num(at(d, k, f, "fontScale"))) / 100000.0
