@@ -2535,12 +2535,12 @@ contains
                                     if (at(d, k, c, "type") == "slidenum") text = itoa(d%slide_number)
                                 end if
                                 call note_font(d, trim(rp%font))
-                                if (index(text, achar(9)) == 0) then
+                                if (scan(text, achar(9) // achar(10) // achar(11) // achar(13)) == 0) then
                                     r = doc_add_run(d, RUN_TEXT, text, rp)
                                     d%runs(r)%part = k
                                     d%runs(r)%node = c
                                 else
-                                    call tab_runs(text, rp)
+                                    call text_runs(text, rp)
                                 end if
                             case ("br")
                                 ! the break's own size sets its line's height
@@ -2565,24 +2565,29 @@ contains
             p = d%parts(k)%xml%nodes(p)%next
         end do
     contains
-        subroutine tab_runs(text, rp)
-            !! A run's text with tabs as text and tab runs; its pieces keep no
-            !! node, since an edit addresses the whole a:r.
+        subroutine text_runs(text, rp)
+            !! A run's text with tabs and line feeds (or vertical tabs, the
+            !! soft returns of older decks) as tab and break runs, carriage
+            !! returns dropped; its pieces keep no node, since an edit
+            !! addresses the whole a:r.
             character(*), intent(in) :: text
             type(rprops_t), intent(in) :: rp
             integer :: i, j, r
             i = 1
             do
-                j = index(text(i:), achar(9))
+                j = scan(text(i:), achar(9) // achar(10) // achar(11) // achar(13))
                 if (j == 0) then
                     if (i <= len(text)) r = doc_add_run(d, RUN_TEXT, text(i:), rp)
                     exit
                 end if
                 if (j > 1) r = doc_add_run(d, RUN_TEXT, text(i:i + j - 2), rp)
-                r = doc_add_run(d, RUN_TAB, "", rp)
+                select case (iachar(text(i + j - 1:i + j - 1)))
+                case (9); r = doc_add_run(d, RUN_TAB, "", rp)
+                case (10, 11); r = doc_add_run(d, RUN_BREAK, "", rp)
+                end select
                 i = i + j
             end do
-        end subroutine tab_runs
+        end subroutine text_runs
 
         subroutine slide_math(m)
             !! The equations of a14:m m as math runs in the size of their first
