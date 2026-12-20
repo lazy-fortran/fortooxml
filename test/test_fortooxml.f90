@@ -1805,7 +1805,9 @@ contains
             '<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill><a:hlinkClick r:id=""><a:extLst><a:ext uri="x">' // &
             '<ahyp:hlinkClr xmlns:ahyp="http://schemas.microsoft.com/office/drawing/2018/hyperlinkcolor" ' // &
             'val="tx"/></a:ext></a:extLst></a:hlinkClick></a:rPr><a:t>on</a:t></a:r><a:r><a:rPr><a:sym ' // &
-            'typeface="Wingdings"/></a:rPr><a:t>' // achar(239) // achar(131) // achar(160) // '</a:t></a:r></a:p>' // &
+            'typeface="Wingdings"/></a:rPr><a:t>' // achar(239) // achar(131) // achar(160) // '</a:t></a:r>' // &
+            '<a:r><a:rPr><a:latin typeface="Wingdings"/></a:rPr><a:t> ' // achar(195) // achar(160) // &
+            '</a:t></a:r></a:p>' // &
             '<a:p><a:r><a:t> </a:t></a:r><a14:m xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">' // &
             '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r>' // &
             '</m:oMath></a14:m></a:p><a:p><a:r><a:t>so </a:t></a:r><a14:m xmlns:a14="http://schemas.microsoft.' // &
@@ -1884,7 +1886,9 @@ contains
             call check(r(1)%rp%underline == 1 .and. r(1)%rp%color == d%theme_colors(11) .and. &
                 r(2)%rp%underline == 1 .and. r(2)%rp%color == int(z'00FF00'), &
                 "a hyperlink underlined in the theme's link colour, or its own when it asks")
-            call check(r(3)%text == achar(226) // achar(134) // achar(146), "a Wingdings arrow in text as an arrow")
+            call check(r(3)%text == utf8_encode(int(z'1F86A')), "a Wingdings arrow in text as the arrow it shows")
+            call check(r(4)%text == " " // utf8_encode(int(z'1F86A')), &
+                "text in Wingdings as its signs, a space as a space")
         end associate
         call check(d%paras(d%blocks(d%shapes(sh)%blocks(3))%index)%mark%size == 20, &
             "an empty paragraph in its mark's size")

@@ -1393,12 +1393,17 @@ contains
 
     ! --- slides --------------------------------------------------------------
 
-    function symbol_text(text, font) result(t)
+    function symbol_text(text, font, latin) result(t)
         !! Text in a symbol font with each character of the font's private
-        !! use area (U+F000 to U+F0FF) as the sign it shows.
+        !! use area (U+F000 to U+F0FF) as the sign it shows; in the run's
+        !! own font (latin) its characters below U+0100 too, but spaces.
         character(*), intent(in) :: text, font
+        logical, intent(in), optional :: latin
         character(len=:), allocatable :: t
         integer :: j, n
+        logical :: all_signs
+        all_signs = .false.
+        if (present(latin)) all_signs = latin
         t = text
         select case (font)
         case ("Wingdings", "Wingdings 2", "Wingdings 3", "Symbol")
@@ -1425,6 +1430,13 @@ contains
                     cycle
                 end if
             end if
+            ! U+0021 to U+00FF: one byte, or C2 or C3 and one more
+            if (all_signs .and. ((n == 1 .and. text(j:j) > " ") .or. (n == 2 .and. &
+                (text(j:j) == achar(194) .or. text(j:j) == achar(195))))) then
+                t = t // symbol_char(text(j:j + n - 1), font)
+                j = j + n
+                cycle
+            end if
             t = t // text(j:j + n - 1)
             j = j + n
         end do
@@ -1450,17 +1462,25 @@ contains
         if (cp >= 256) return
         select case (font)
         case ("Wingdings")
-            ! its arrows as the common arrows (alanwood.net's table maps them
-            ! to wide-headed ones few fonts have), else its bullets
+            ! its arrows as Unicode's wide-headed barb arrows (Noto Sans
+            ! Symbols 2 draws them as Wingdings does), else its bullets
             select case (cp)
-            case (223, 231); t = utf8_encode(8592)
-            case (224, 232); t = utf8_encode(8594)
-            case (225, 233); t = utf8_encode(8593)
-            case (226, 234); t = utf8_encode(8595)
-            case (227, 235); t = utf8_encode(8598)
-            case (228, 236); t = utf8_encode(8599)
-            case (229, 237); t = utf8_encode(8601)
-            case (230, 238); t = utf8_encode(8600)
+            case (223); t = utf8_encode(int(z'1F868'))
+            case (224); t = utf8_encode(int(z'1F86A'))
+            case (225); t = utf8_encode(int(z'1F869'))
+            case (226); t = utf8_encode(int(z'1F86B'))
+            case (227); t = utf8_encode(int(z'1F86C'))
+            case (228); t = utf8_encode(int(z'1F86D'))
+            case (229); t = utf8_encode(int(z'1F86F'))
+            case (230); t = utf8_encode(int(z'1F86E'))
+            case (231); t = utf8_encode(int(z'1F878'))
+            case (232); t = utf8_encode(int(z'1F87A'))
+            case (233); t = utf8_encode(int(z'1F879'))
+            case (234); t = utf8_encode(int(z'1F87B'))
+            case (235); t = utf8_encode(int(z'1F87C'))
+            case (236); t = utf8_encode(int(z'1F87D'))
+            case (237); t = utf8_encode(int(z'1F87F'))
+            case (238); t = utf8_encode(int(z'1F87E'))
             case (239); t = utf8_encode(8678)
             case (240); t = utf8_encode(8680)
             case (241); t = utf8_encode(8679)
@@ -3464,7 +3484,7 @@ contains
                                 if (e > 0) then
                                     text = symbol_text(text, at(d, k, e, "typeface"))
                                 else
-                                    text = symbol_text(text, trim(rp%font))
+                                    text = symbol_text(text, trim(rp%font), .true.)
                                 end if
                                 if (xml_local(d%parts(k)%xml, c) == "fld") then
                                     if (at(d, k, c, "type") == "slidenum") text = itoa(d%slide_number)
