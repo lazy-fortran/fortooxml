@@ -19,7 +19,7 @@ module ooxml_xlsx
     implicit none
     private
     public :: xlsx_t, xlsx_open, xlsx_open_file, excel_format, excel_locale, xlsx_set_cell, xlsx_save, &
-        xlsx_set_results, xlsx_insert
+        xlsx_set_results, xlsx_insert, xlsx_filter, xlsx_freeze
 
     ! printed row heights over the heights in the file: rows of a custom
     ! height and rows of automatic height (Calibri 11 rows of 15 pt print
@@ -1420,6 +1420,199 @@ contains
             type(xlsx_t), intent(out) :: e
         end subroutine clear
     end subroutine xlsx_insert
+
+    subroutine xlsx_filter(d, sheet, r1, c1, r2, c2, hide, st)
+        !! An auto filter over rows r1..r2, columns c1..c2 (r1 its header)
+        !! of sheet number `sheet`, row r1 + k hidden where hide(k) holds;
+        !! with no row hidden the filter is taken away. The workbook is read
+        !! again.
+        type(xlsx_t), intent(inout) :: d
+        integer, intent(in) :: sheet, r1, c1, r2, c2
+        logical, intent(in) :: hide(:)
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: xmltext, ref, added
+        type(xml_doc_t) :: x
+        type(xml_patch_t), allocatable :: ps(:)
+        integer :: sd, r, rr, next_row, af, k
+        logical :: any_hidden
+        if (sheet < 1 .or. sheet > size(d%sheet_parts) .or. r2 <= r1 .or. size(hide) < r2 - r1) then
+            st = status_fail(STD_ERR_FORMAT, "no such sheet or range")
+            return
+        end if
+        call package_part(d%pkg, trim(d%sheet_parts(sheet)), xmltext, st)
+        if (.not. st%ok()) return
+        call xml_parse(xmltext, x, st)
+        if (.not. st%ok()) return
+        sd = first(x, x%root, "sheetData")
+        if (sd <= 0) return
+        any_hidden = any(hide(:r2 - r1))
+        allocate (ps(0))
+        ! rows: hidden set or cleared; rows without an element made where hidden
+        next_row = r1 + 1
+        r = first(x, sd, "row")
+        do while (r > 0)
+            rr = int(num(xml_attr(x, r, "r")))
+            if (rr > r1 .and. rr <= r2) then
+                added = missing_rows(next_row, rr - 1)
+                if (len(added) > 0) ps = [ps, patch(x%nodes(r)%open_lo, x%nodes(r)%open_lo - 1, added)]
+                if (hide(rr - r1) .neqv. (xml_attr(x, r, "hidden") == "1" .or. xml_attr(x, r, "hidden") == "true")) &
+                    ps = [ps, patch(x%nodes(r)%open_lo, x%nodes(r)%open_hi, &
+                    tag_with(x, r, "hidden", merge("1", "0", hide(rr - r1))))]
+                next_row = rr + 1
+            else if (rr > r2 .and. next_row <= r2) then
+                added = missing_rows(next_row, r2)
+                if (len(added) > 0) ps = [ps, patch(x%nodes(r)%open_lo, x%nodes(r)%open_lo - 1, added)]
+                next_row = r2 + 1
+            end if
+            r = next_el(x, r)
+        end do
+        if (next_row <= r2) then
+            added = missing_rows(next_row, r2)
+            if (len(added) > 0) ps = [ps, patch(x%nodes(sd)%close_lo, x%nodes(sd)%close_lo - 1, added)]
+        end if
+        ! the filter's range
+        ref = col_name(c1) // itoa(r1) // ":" // col_name(c2) // itoa(r2)
+        af = first(x, x%root, "autoFilter")
+        if (af > 0) then
+            if (any_hidden) then
+                ps = [ps, patch(x%nodes(af)%open_lo, x%nodes(af)%close_hi, '<autoFilter ref="' // ref // '"/>')]
+            else
+                ps = [ps, patch(x%nodes(af)%open_lo, x%nodes(af)%close_hi, "")]
+            end if
+        else if (any_hidden) then
+            k = first(x, x%root, "sheetProtection")
+            if (k == 0) k = sd
+            ps = [ps, patch(x%nodes(k)%close_hi + 1, x%nodes(k)%close_hi, '<autoFilter ref="' // ref // '"/>')]
+        end if
+        call sort_patches(ps)
+        call package_replace(d%pkg, trim(d%sheet_parts(sheet)), xml_serialize(x, ps))
+        call reread()
+    contains
+        function missing_rows(a, b) result(t)
+            !! Elements for rows a..b that have none, where hidden.
+            integer, intent(in) :: a, b
+            character(len=:), allocatable :: t
+            integer :: q
+            t = ""
+            do q = a, b
+                if (hide(q - r1)) t = t // '<row r="' // itoa(q) // '" hidden="1"/>'
+            end do
+        end function missing_rows
+
+        subroutine reread()
+            type(package_t), allocatable :: pkg
+            allocate (pkg, source=d%pkg)
+            call clear(d)
+            d%pkg = pkg
+            call xlsx_load(d, st)
+        end subroutine reread
+
+        subroutine clear(e)
+            type(xlsx_t), intent(out) :: e
+        end subroutine clear
+    end subroutine xlsx_filter
+
+    subroutine xlsx_freeze(d, sheet, row, col, st)
+        !! The rows above `row` and the columns left of `col` of sheet
+        !! number `sheet` frozen in place when scrolling (row = col = 1:
+        !! nothing frozen). The workbook is read again.
+        type(xlsx_t), intent(inout) :: d
+        integer, intent(in) :: sheet, row, col
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: xmltext, pane
+        type(xml_doc_t) :: x
+        type(xml_patch_t), allocatable :: ps(:)
+        integer :: sv, p, before, k
+        if (sheet < 1 .or. sheet > size(d%sheet_parts) .or. row < 1 .or. col < 1) then
+            st = status_fail(STD_ERR_FORMAT, "no such sheet or cell")
+            return
+        end if
+        call package_part(d%pkg, trim(d%sheet_parts(sheet)), xmltext, st)
+        if (.not. st%ok()) return
+        call xml_parse(xmltext, x, st)
+        if (.not. st%ok()) return
+        pane = ""
+        if (row > 1 .or. col > 1) then
+            pane = '<pane'
+            if (col > 1) pane = pane // ' xSplit="' // itoa(col - 1) // '"'
+            if (row > 1) pane = pane // ' ySplit="' // itoa(row - 1) // '"'
+            pane = pane // ' topLeftCell="' // col_name(col) // itoa(row) // '" activePane="' // &
+                trim(merge("bottomRight", "bottomLeft ", row > 1 .and. col > 1)) // '" state="frozen"/>'
+            if (row == 1) pane = replace_once(pane, "bottomLeft", "topRight")
+        end if
+        allocate (ps(0))
+        sv = first(x, first(x, x%root, "sheetViews"), "sheetView")
+        if (sv > 0) then
+            p = first(x, sv, "pane")
+            if (p > 0) then
+                ps = [ps, patch(x%nodes(p)%open_lo, x%nodes(p)%close_hi, pane)]
+            else if (len(pane) > 0) then
+                if (x%nodes(sv)%close_lo > x%nodes(sv)%open_lo) then
+                    ps = [ps, patch(x%nodes(sv)%open_hi + 1, x%nodes(sv)%open_hi, pane)]
+                else
+                    ! <sheetView .../> opened up around the pane
+                    ps = [ps, patch(x%nodes(sv)%open_lo, x%nodes(sv)%close_hi, &
+                        x%text(x%nodes(sv)%open_lo:x%nodes(sv)%open_hi - 2) // '>' // pane // '</sheetView>')]
+                end if
+            end if
+        else if (len(pane) > 0) then
+            ! a sheet view after sheetPr and dimension, before the rest
+            before = 0
+            k = x%nodes(x%root)%first
+            do while (k > 0)
+                if (x%nodes(k)%kind == XML_ELEMENT) then
+                    if (xml_local(x, k) /= "sheetPr" .and. xml_local(x, k) /= "dimension") then
+                        before = k
+                        exit
+                    end if
+                end if
+                k = x%nodes(k)%next
+            end do
+            if (before > 0) ps = [ps, patch(x%nodes(before)%open_lo, x%nodes(before)%open_lo - 1, &
+                '<sheetViews><sheetView workbookViewId="0">' // pane // '</sheetView></sheetViews>')]
+        end if
+        if (size(ps) == 0) return
+        call package_replace(d%pkg, trim(d%sheet_parts(sheet)), xml_serialize(x, ps))
+        call reread()
+    contains
+        function replace_once(t, a, b) result(u)
+            character(*), intent(in) :: t, a, b
+            character(len=:), allocatable :: u
+            integer :: i
+            u = t
+            i = index(u, a)
+            if (i > 0) u = u(:i - 1) // b // u(i + len(a):)
+        end function replace_once
+
+        subroutine reread()
+            type(package_t), allocatable :: pkg
+            allocate (pkg, source=d%pkg)
+            call clear(d)
+            d%pkg = pkg
+            call xlsx_load(d, st)
+        end subroutine reread
+
+        subroutine clear(e)
+            type(xlsx_t), intent(out) :: e
+        end subroutine clear
+    end subroutine xlsx_freeze
+
+    subroutine sort_patches(list)
+        !! Patches in the order of their places.
+        type(xml_patch_t), intent(inout) :: list(:)
+        type(xml_patch_t) :: tmp
+        integer :: i, j
+        do i = 2, size(list)
+            tmp = list(i)
+            j = i - 1
+            do while (j >= 1)
+                if (list(j)%lo <= tmp%lo) exit
+                list(j + 1) = list(j)
+                j = j - 1
+            end do
+            list(j + 1) = tmp
+        end do
+    end subroutine sort_patches
 
     function tag_with(x, e, name, value) result(t)
         !! Element e's start tag with attribute `name` set to value.
