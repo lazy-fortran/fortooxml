@@ -41,6 +41,7 @@ program test_fortooxml
     call check_slide_fills_math()
     call check_slide_numbers()
     call check_slide_builds()
+    call check_slide_effects()
     call check_slide_table()
     call check_slide_media()
     call check_slide_edits()
@@ -2088,6 +2089,92 @@ contains
         call check(d%shapes(text)%appear == 0 .and. all(d%paras(q)%appear == [2, 3, 3]), &
             "paragraphs shown by their ranges")
     end subroutine check_slide_builds
+
+    subroutine check_slide_effects()
+        !! A slide pushed in upwards that goes on by itself after three
+        !! seconds, in a show that loops: on the first click a shape flies
+        !! in from the bottom, and after it, without a click, it fades out
+        !! a quarter second after the fly ends.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d
+        type(status_t) :: st
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/><Relationship Id="rId3" Type="' // RELS // &
+            'presProps" Target="presProps.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presProps.xml", str_to_bytes('<p:presentationPr ' // NSP // '><p:showPr ' // &
+            'loop="1" showNarration="1"/></p:presentationPr>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>' // &
+            '<a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/>' // &
+            '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></p:spPr></p:sp></p:spTree></p:cSld>' // &
+            '<p:transition spd="med" advTm="3000"><p:push dir="u"/>' // &
+            '</p:transition><p:timing><p:tnLst><p:par><p:cTn id="1" nodeType="tmRoot"><p:childTnLst><p:seq>' // &
+            '<p:cTn id="2" nodeType="mainSeq"><p:childTnLst><p:par><p:cTn id="3" fill="hold"><p:stCondLst>' // &
+            '<p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="4" fill="hold">' // &
+            '<p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="5" presetID="2" ' // &
+            'presetClass="entr" presetSubtype="4" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/>' // &
+            '</p:stCondLst><p:childTnLst><p:set><p:cBhvr><p:cTn id="6" dur="1"/><p:tgtEl><p:spTgt spid="2"/>' // &
+            '</p:tgtEl><p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to>' // &
+            '<p:strVal val="visible"/></p:to></p:set><p:anim calcmode="lin" valueType="num"><p:cBhvr ' // &
+            'additive="base"><p:cTn id="7" dur="500" decel="100000"/><p:tgtEl><p:spTgt spid="2"/></p:tgtEl>' // &
+            '<p:attrNameLst><p:attrName>ppt_y</p:attrName></p:attrNameLst></p:cBhvr><p:tavLst><p:tav tm="0">' // &
+            '<p:val><p:strVal val="1+#ppt_h/2"/></p:val></p:tav><p:tav tm="100000"><p:val><p:strVal ' // &
+            'val="#ppt_y"/></p:val></p:tav></p:tavLst></p:anim></p:childTnLst></p:cTn></p:par></p:childTnLst>' // &
+            '</p:cTn></p:par></p:childTnLst></p:cTn></p:par><p:par><p:cTn id="8" fill="hold"><p:stCondLst>' // &
+            '<p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="9"><p:stCondLst>' // &
+            '<p:cond delay="250"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="10" presetID="10" ' // &
+            'presetClass="exit" nodeType="afterEffect"><p:childTnLst><p:animEffect transition="out" ' // &
+            'filter="fade"><p:cBhvr><p:cTn id="11" dur="400"/><p:tgtEl><p:spTgt spid="2"/></p:tgtEl></p:cBhvr>' // &
+            '</p:animEffect></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst>' // &
+            '</p:cTn></p:par></p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst>' // &
+            '</p:timing></p:sld>'))
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        call check(st%ok(), "a slide with effects opens")
+        if (.not. st%ok()) return
+        call check(d%show_loop, "the show loops")
+        call check(d%slides(1)%transition == "push" .and. d%slides(1)%transition_dir == "u" .and. &
+            d%slides(1)%transition_ms == 750 .and. d%slides(1)%advance_ms == 3000, &
+            "pushed up in 750 ms, on after three seconds")
+        call check(size(d%slides(1)%effects) == 2, "two effects")
+        if (size(d%slides(1)%effects) /= 2) return
+        associate (fly => d%slides(1)%effects(1), fade => d%slides(1)%effects(2))
+            call check(fly%class == "entr" .and. fly%preset == 2 .and. fly%subtype == 4 .and. fly%step == 1 .and. &
+                fly%start_ms == 0 .and. fly%shape == d%slides(1)%shapes(1), "the fly in on the first click")
+            call check(size(fly%motions) == 2, "the fly sets and moves")
+            if (size(fly%motions) == 2) then
+                call check(fly%motions(1)%kind == "set" .and. fly%motions(1)%values(1) == "visible", &
+                    "the fly shows the shape")
+                call check(fly%motions(2)%kind == "anim" .and. fly%motions(2)%attr == "ppt_y" .and. &
+                    fly%motions(2)%dur_ms == 500 .and. abs(fly%motions(2)%decel - 1.0) < 1e-6 .and. &
+                    fly%motions(2)%values(1) == "1+#ppt_h/2" .and. fly%motions(2)%values(2) == "#ppt_y" .and. &
+                    abs(fly%motions(2)%times(2) - 1.0) < 1e-6, "the fly moves up from below the slide")
+            end if
+            call check(fade%class == "exit" .and. fade%step == 1 .and. fade%start_ms == 750, &
+                "the fade follows the fly a quarter second after it ends, without a click")
+            call check(size(fade%motions) == 1, "the fade has one filter")
+            if (size(fade%motions) == 1) call check(fade%motions(1)%kind == "filter" .and. &
+                fade%motions(1)%filter == "fade" .and. fade%motions(1)%out .and. fade%motions(1)%dur_ms == 400, &
+                "the fade filter runs out in 400 ms")
+        end associate
+    end subroutine check_slide_effects
 
     function timing_click(id, cls, node, spid, range) result(x)
         !! One click's group of a single effect.
