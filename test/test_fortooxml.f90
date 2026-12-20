@@ -1626,7 +1626,7 @@ contains
             '<a:off x="914400" y="457200"/><a:ext cx="1828800" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/>' // &
             '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></p:spPr><p:txBody><a:bodyPr anchor="ctr"/>' // &
             '<a:p><a:pPr marL="342900" indent="-342900"><a:buChar char="' // achar(226) // achar(128) // &
-            achar(162) // '"/></a:pPr><a:r><a:rPr sz="2400" b="1" kern="1200"/><a:t>Hello</a:t></a:r></a:p></p:txBody>' // &
+            achar(162) // '"/></a:pPr><a:r><a:rPr lang="de-AT" sz="2400" b="1" kern="1200"/><a:t>Hello</a:t></a:r></a:p></p:txBody>' // &
             '</p:sp><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="3" name="Chart"/><p:cNvGraphicFramePr/>' // &
             '<p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="3657600"/><a:ext cx="4572000" cy="2743200"/>' // &
             '</p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">' // &
@@ -1671,6 +1671,7 @@ contains
         p = d%blocks(d%shapes(sh)%blocks(1))%index
         call check(d%runs(d%paras(p)%first_run)%text == "Hello" .and. d%runs(d%paras(p)%first_run)%rp%size == 48 &
             .and. d%runs(d%paras(p)%first_run)%rp%bold == 1, "a bold run of 24 pt")
+        call check(trim(d%runs(d%paras(p)%first_run)%rp%lang) == "de-AT", "a slide run's language")
         call check(d%runs(d%paras(p)%first_run)%rp%kern == 24, "kerned from 12 pt on")
         call check(d%paras(p)%label == achar(226) // achar(128) // achar(162) .and. d%paras(p)%pp%ind_left == 540 &
             .and. d%paras(p)%pp%ind_first == -540, "a bullet at the hanging indent")
