@@ -1966,6 +1966,8 @@ contains
         q = d%blocks(d%shapes(sh)%blocks(1))%index
         call check(d%paras(q)%label_rp%bold == 1 .and. d%paras(q)%label_rp%size == 22, &
             "a number in its first run's weight and size")
+        call check(trim(d%paras(q)%label_suffix) == "margin", &
+            "a slide's text at its margin or right after its label, not at the next tab stop")
         call check(d%shapes(sh)%anchor == ANCHOR_TOP, "a placeholder anchored as the master's of its type")
         call check(d%shapes(d%slides(1)%shapes(size(d%slides(1)%shapes) - 1))%anchor == ANCHOR_TOP, &
             "an orphan placeholder (idx 4294967295) from the master, not the layout")
