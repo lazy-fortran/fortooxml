@@ -3147,6 +3147,7 @@ contains
         !! 46.3-dot digit as 46 dots at 600 dpi, 5.1 % wider (50.47 pt).
         use fortstd, only: str_to_bytes
         use fortzip, only: zip_writer_t, zip_add, zip_finish
+        use fortdoc, only: COND_SCALE, COND_EXPRESSION
         character(*), parameter :: NSS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' // &
             'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
         character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
@@ -3168,10 +3169,16 @@ contains
         call zip_add(z, "xl/workbook.xml", str_to_bytes('<workbook ' // NSS // '><sheets><sheet name="A" ' // &
             'sheetId="1" r:id="rId1"/></sheets></workbook>'))
         call zip_add(z, "xl/styles.xml", str_to_bytes('<styleSheet ' // NSS // '><fonts><font><sz val="10"/>' // &
-            '<name val="Arial"/></font></fonts><cellXfs><xf numFmtId="0" fontId="0"/></cellXfs></styleSheet>'))
+            '<name val="Arial"/></font></fonts><cellXfs><xf numFmtId="0" fontId="0"/></cellXfs><dxfs><dxf><font>' // &
+            '<b/><color rgb="FF9C0006"/></font><fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill>' // &
+            '</dxf></dxfs></styleSheet>'))
         call zip_add(z, "xl/worksheets/sheet1.xml", str_to_bytes('<worksheet ' // NSS // '><sheetData><row r="1">' // &
             '<c r="A1"><v>1</v></c><c r="B1"><v>0.1</v></c><c r="C1"><v>2153.2142857142858</v></c>' // &
-            '<c r="D1"><v>-1.5E-3</v></c></row></sheetData><pageMargins left="0.7" right="0.7" ' // &
+            '<c r="D1"><v>-1.5E-3</v></c></row></sheetData><conditionalFormatting sqref="A1:B2 D4">' // &
+            '<cfRule type="expression" dxfId="0" priority="2"><formula>$A1&gt;0</formula></cfRule></conditionalFormatting>' // &
+            '<conditionalFormatting sqref="C1:C3"><cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/>' // &
+            '<cfvo type="max"/><color rgb="FFF8696B"/><color rgb="FF63BE7B"/></colorScale></cfRule>' // &
+            '</conditionalFormatting><pageMargins left="0.7" right="0.7" ' // &
             'top="0.78740157499999996" bottom="0.75" header="0.3" footer="0.3"/></worksheet>'))
         call zip_finish(z, bytes)
         call xlsx_open(bytes, d, st)
@@ -3182,6 +3189,20 @@ contains
             .and. d%sheets(1)%cells(4)%value == -1.5d-3, "cell numbers read to the last bit")
         call check(abs(d%sheets(1)%margins(1) - 50.4) < 1.0e-3 .and. abs(d%sheets(1)%margins(3) - 56.6929) < 1.0e-3, &
             "page margins in points")
+        ! conditional formats in priority order: the colour scale, then the
+        ! expression over two ranges with its dxf's fill, colour and bold
+        call check(allocated(d%sheets(1)%conds), "conditional formats read")
+        if (.not. allocated(d%sheets(1)%conds)) return
+        call check(size(d%sheets(1)%conds) == 2, "two conditional formats")
+        if (size(d%sheets(1)%conds) /= 2) return
+        associate (a => d%sheets(1)%conds(1), b => d%sheets(1)%conds(2))
+            call check(a%kind == COND_SCALE .and. a%n_points == 2 .and. a%point_kind(1) == "min" .and. &
+                a%point_colour(1) == int(z'F8696B') .and. a%point_colour(2) == int(z'63BE7B') .and. &
+                all(a%ranges(:, 1) == [1, 3, 3, 3]), "a colour scale from red to green over C1:C3")
+            call check(b%kind == COND_EXPRESSION .and. b%formula == "$A1>0" .and. size(b%ranges, 2) == 2 .and. &
+                b%fill == int(z'FFC7CE') .and. b%colour == int(z'9C0006') .and. b%bold == 1, &
+                "an expression over A1:B2 and D4 with its look")
+        end associate
         call check(abs(d%sheets(1)%default_width - 48.0 * 46.0 * 0.12 / 5.25) < 1.0e-3, &
             "Arial 10's columns print 5.1 % wider")
     end subroutine check_arial_width
