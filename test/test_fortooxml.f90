@@ -1880,7 +1880,7 @@ contains
         !! from the master's placeholder of its type, not of its index.
         use fortstd, only: str_to_bytes
         use fortzip, only: zip_writer_t, zip_add, zip_finish
-        use fortdoc, only: ANCHOR_TOP
+        use fortdoc, only: ANCHOR_TOP, RUN_TAB, TAB_RIGHT
         character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
             'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
             'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
@@ -1904,7 +1904,8 @@ contains
         call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
             'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
         call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
-            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/><p:defaultTextStyle>' // &
+            '<a:lvl1pPr defTabSz="457200"/></p:defaultTextStyle></p:presentation>'))
         call zip_add(z, "ppt/slideMasters/slideMaster1.xml", str_to_bytes('<p:sldMaster ' // NSP // '><p:cSld>' // &
             '<p:spTree>' // TREE // '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Body"/><p:cNvSpPr/><p:nvPr>' // &
             '<p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr anchor="t"/><a:p/>' // &
@@ -1935,6 +1936,8 @@ contains
             '<a:p><a:pPr><a:buAutoNum type="arabicParenR" startAt="3"/></a:pPr><a:r><a:t>five</a:t></a:r></a:p>' // &
             '<a:p><a:pPr><a:buAutoNum type="arabicParenR" startAt="3"/></a:pPr></a:p>' // &
             '<a:p><a:pPr><a:buAutoNum type="arabicParenR" startAt="3"/></a:pPr><a:r><a:t>six</a:t></a:r></a:p>' // &
+            '<a:p><a:pPr><a:buNone/><a:tabLst><a:tab pos="1270000" algn="r"/></a:tabLst></a:pPr><a:r><a:t>a' // &
+            achar(9) // 'b</a:t></a:r></a:p>' // &
             '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/_rels/slide1.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
             'Type="' // RELS // 'slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>'))
@@ -1958,6 +1961,12 @@ contains
         call check(d%shapes(sh)%anchor == ANCHOR_TOP, "a placeholder anchored as the master's of its type")
         call check(d%shapes(d%slides(1)%shapes(size(d%slides(1)%shapes) - 1))%anchor == ANCHOR_TOP, &
             "an orphan placeholder (idx 4294967295) from the master, not the layout")
+        q = d%blocks(d%shapes(sh)%blocks(7))%index
+        b = d%paras(q)%first_run
+        call check(d%paras(q)%n_runs == 3 .and. d%runs(b + 1)%kind == RUN_TAB .and. d%runs(b + 2)%text == "b" &
+            .and. d%paras(q)%pp%n_tabs == 1 .and. d%paras(q)%pp%tab_pos(1) == 2000 .and. &
+            d%paras(q)%pp%tab_kind(1) == TAB_RIGHT .and. d%default_tab == 720, &
+            "a tab in a run as a tab run, to the paragraph's stops and the deck's default ones")
     end subroutine check_slide_numbers
 
     subroutine check_slide_builds()

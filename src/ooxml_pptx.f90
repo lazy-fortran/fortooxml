@@ -314,6 +314,13 @@ contains
             d%slide_h = int(num(xml_attr(d%parts(pres)%xml, c, "cy")), int64)
         end if
         call read_style(d, pres, child(d, pres, root, "defaultTextStyle"), defaults)
+        ! default tab stops every inch unless the deck's first level says otherwise
+        d%default_tab = 1440
+        c = path(d, pres, root, [character(16) :: "defaultTextStyle", "lvl1pPr"])
+        if (c > 0) then
+            if (xml_has_attr(d%parts(pres)%xml, c, "defTabSz")) &
+                d%default_tab = nint(num(at(d, pres, c, "defTabSz")) / EMU_PER_TWIP)
+        end if
         c = child(d, pres, root, "sldIdLst")
         if (c <= 0) return
         k = d%parts(pres)%xml%nodes(c)%first
@@ -886,6 +893,24 @@ contains
         end select
         if (xml_has_attr(d%parts(k)%xml, ppr, "marL")) lv%pp%ind_left = nint(num(at(d, k, ppr, "marL")) / EMU_PER_TWIP)
         if (xml_has_attr(d%parts(k)%xml, ppr, "indent")) lv%pp%ind_first = nint(num(at(d, k, ppr, "indent")) / EMU_PER_TWIP)
+        c = child(d, k, ppr, "tabLst")
+        if (c > 0) then
+            lv%pp%n_tabs = 0
+            e = d%parts(k)%xml%nodes(c)%first
+            do while (e > 0 .and. lv%pp%n_tabs < MAX_TABS)
+                if (d%parts(k)%xml%nodes(e)%kind == XML_ELEMENT) then
+                    lv%pp%n_tabs = lv%pp%n_tabs + 1
+                    lv%pp%tab_pos(lv%pp%n_tabs) = nint(num(at(d, k, e, "pos")) / EMU_PER_TWIP)
+                    select case (at(d, k, e, "algn"))
+                    case ("ctr"); lv%pp%tab_kind(lv%pp%n_tabs) = TAB_CENTER
+                    case ("r"); lv%pp%tab_kind(lv%pp%n_tabs) = TAB_RIGHT
+                    case ("dec"); lv%pp%tab_kind(lv%pp%n_tabs) = TAB_DECIMAL
+                    case default; lv%pp%tab_kind(lv%pp%n_tabs) = TAB_LEFT
+                    end select
+                end if
+                e = d%parts(k)%xml%nodes(e)%next
+            end do
+        end if
         c = path(d, k, ppr, [character(8) :: "lnSpc", "spcPct"])
         if (c > 0) lv%line_pct = nint(num(at(d, k, c, "val")))
         c = path(d, k, ppr, [character(8) :: "lnSpc", "spcPts"])
@@ -2510,9 +2535,13 @@ contains
                                     if (at(d, k, c, "type") == "slidenum") text = itoa(d%slide_number)
                                 end if
                                 call note_font(d, trim(rp%font))
-                                r = doc_add_run(d, RUN_TEXT, text, rp)
-                                d%runs(r)%part = k
-                                d%runs(r)%node = c
+                                if (index(text, achar(9)) == 0) then
+                                    r = doc_add_run(d, RUN_TEXT, text, rp)
+                                    d%runs(r)%part = k
+                                    d%runs(r)%node = c
+                                else
+                                    call tab_runs(text, rp)
+                                end if
                             case ("br")
                                 ! the break's own size sets its line's height
                                 rp = lv%rp
@@ -2536,6 +2565,25 @@ contains
             p = d%parts(k)%xml%nodes(p)%next
         end do
     contains
+        subroutine tab_runs(text, rp)
+            !! A run's text with tabs as text and tab runs; its pieces keep no
+            !! node, since an edit addresses the whole a:r.
+            character(*), intent(in) :: text
+            type(rprops_t), intent(in) :: rp
+            integer :: i, j, r
+            i = 1
+            do
+                j = index(text(i:), achar(9))
+                if (j == 0) then
+                    if (i <= len(text)) r = doc_add_run(d, RUN_TEXT, text(i:), rp)
+                    exit
+                end if
+                if (j > 1) r = doc_add_run(d, RUN_TEXT, text(i:i + j - 2), rp)
+                r = doc_add_run(d, RUN_TAB, "", rp)
+                i = i + j
+            end do
+        end subroutine tab_runs
+
         subroutine slide_math(m)
             !! The equations of a14:m m as math runs in the size of their first
             !! run, shown apart (display) in an m:oMathPara.
