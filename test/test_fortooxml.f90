@@ -2170,13 +2170,23 @@ contains
             'openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1"/><a:tblGrid><a:gridCol ' // &
             'w="1524000"/></a:tblGrid><a:tr h="370840"><a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>c</a:t></a:r>' // &
             '</a:p></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>' // &
+            '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="6" name="Grid"/><p:cNvGraphicFramePr/><p:nvPr/>' // &
+            '</p:nvGraphicFramePr><p:xfrm><a:off x="914400" y="3657600"/><a:ext cx="1524000" cy="370840"/></p:xfrm>' // &
+            '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr>' // &
+            '<a:tableStyleId>{5940675A-B579-460E-94D1-54222C63F5DA}</a:tableStyleId></a:tblPr><a:tblGrid>' // &
+            '<a:gridCol w="1524000"/></a:tblGrid><a:tr h="370840"><a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>g' // &
+            '</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData></a:graphic>' // &
+            '</p:graphicFrame>' // &
             '</p:spTree></p:cSld></p:sld>'))
         call zip_finish(z, bytes)
         call pptx_open(bytes, d, st)
         call check(st%ok(), "a slide with a table opens")
         if (.not. st%ok()) return
-        call check(size(d%slides(1)%shapes) == 2, "the tables' frames shapes")
-        if (size(d%slides(1)%shapes) /= 2) return
+        call check(size(d%slides(1)%shapes) == 3, "the tables' frames shapes")
+        if (size(d%slides(1)%shapes) /= 3) return
+        q = d%shapes(d%slides(1)%shapes(3))%table
+        if (q > 0) call check(all(d%tables(q)%rows(1)%cells(1)%tc%edge(1:4)%style == BORDER_SINGLE), &
+            "PowerPoint's Table Grid style, named but not defined, lines every cell")
         q = d%shapes(d%slides(1)%shapes(2))%table
         if (q > 0) call check(d%tables(q)%rows(1)%cells(1)%fill < 0, "a table without a style id plain")
         sh = d%slides(1)%shapes(1)
