@@ -1199,9 +1199,14 @@ contains
         do while (c > 0)
             if (d%parts(k)%xml%nodes(c)%kind == XML_ELEMENT) then
                 name = xml_local(d%parts(k)%xml, c)
-                if (len(name) == 7 .and. name(1:3) == "lvl" .and. name(5:7) == "pPr") then
-                    lv = iachar(name(4:4)) - 48
-                    if (lv >= 1 .and. lv <= 9) call read_ppr(d, k, c, s%lvl(lv))
+                ! lvl1pPr to lvl9pPr; .and. does not short-circuit, so the
+                ! length decides before the letters are looked at
+                lv = 0
+                if (len(name) == 7) then
+                    if (name(1:3) == "lvl" .and. name(5:7) == "pPr") lv = iachar(name(4:4)) - 48
+                end if
+                if (lv >= 1 .and. lv <= 9) then
+                    call read_ppr(d, k, c, s%lvl(lv))
                 else if (name == "defPPr") then
                     do lv = 1, 9
                         call read_ppr(d, k, c, s%lvl(lv))
