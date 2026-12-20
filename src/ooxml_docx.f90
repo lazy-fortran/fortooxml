@@ -51,6 +51,8 @@ module ooxml_docx
 
     type :: style_t
         character(len=64) :: id = "", based_on = "", kind = ""
+        ! the style of a paragraph begun after one of this style (w:next)
+        character(len=64) :: next = ""
         character(len=128) :: name = ""
         type(rprops_t) :: rp
         type(pprops_t) :: pp
@@ -242,6 +244,7 @@ module ooxml_docx
         BLOCK_PARA, BLOCK_TABLE, CHANGE_NONE, CHANGE_INSERT, CHANGE_DELETE, VMERGE_NONE, VMERGE_RESTART, &
         VMERGE_CONTINUE, WIDTH_AUTO, WIDTH_TWIPS, WIDTH_PCT
     public :: bullet, symbol_unicode
+    public :: docx_next_style
     public :: docx_open, docx_open_file, docx_load, docx_para_text, docx_body_paras, docx_font, rel_target, &
         docx_font_alternative, docx_font_ea, docx_font_ea_default, docx_font_cs
 
@@ -638,6 +641,8 @@ contains
                 if (e > 0) all(n)%name = xml_attr(x, e, "val")
                 e = xml_child(x, c, w, "basedOn")
                 if (e > 0) all(n)%based_on = xml_attr(x, e, "val")
+                e = xml_child(x, c, w, "next")
+                if (e > 0) all(n)%next = xml_attr(x, e, "val")
                 all(n)%rp = read_rprops(x, xml_child(x, c, w, "rPr"), w)
                 all(n)%pp = read_pprops(x, xml_child(x, c, w, "pPr"), w)
                 all(n)%pp%style = ""
@@ -680,6 +685,21 @@ contains
             c = xml_next(x, c)
         end do
     end subroutine read_conds
+
+    function docx_next_style(d, id) result(next)
+        !! The style Word gives a paragraph begun with Enter at the end of a
+        !! paragraph of paragraph style `id` ("" the default style): its
+        !! w:next, else the style itself.
+        type(docx_t), intent(in) :: d
+        character(*), intent(in) :: id
+        character(len=:), allocatable :: next
+        integer :: k
+        next = trim(id)
+        if (.not. allocated(d%styles)) return
+        k = style_of(d, id, "paragraph")
+        if (k == 0) return
+        if (len_trim(d%styles(k)%next) > 0) next = trim(d%styles(k)%next)
+    end function docx_next_style
 
     integer function style_of(d, id, kind) result(k)
         !! Index of style `id`, or of the default style of `kind` when `id` is empty.
