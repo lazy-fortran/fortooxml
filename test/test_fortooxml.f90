@@ -2062,10 +2062,11 @@ contains
     end function timing_num
 
     subroutine check_slide_table()
-        !! A table of two rows on a slide with the deck's table style: the
+        !! A table of three rows on a slide with the deck's table style: the
         !! frame, the grid in twips, the header row's fill and bold white
         !! text from the style, a banded row's fill, a cell spanning two
-        !! columns, and a cell's own margin and bottom line.
+        !! columns, one spanning two rows, and a cell's own margin and bottom
+        !! line.
         use fortstd, only: str_to_bytes
         use fortzip, only: zip_writer_t, zip_add, zip_finish
         use fortdoc, only: SHAPE_TABLE, EDGE_LEFT, EDGE_BOTTOM, BORDER_SINGLE
@@ -2104,10 +2105,12 @@ contains
             '<a:tbl><a:tblPr firstRow="1" bandRow="1"><a:tableStyleId>{S1}</a:tableStyleId></a:tblPr><a:tblGrid><a:gridCol w="1524000"/><a:gridCol ' // &
             'w="1524000"/></a:tblGrid><a:tr h="370840"><a:tc gridSpan="2"><a:txBody><a:bodyPr/><a:p><a:r>' // &
             '<a:t>Head</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc><a:tc hMerge="1"><a:txBody><a:bodyPr/>' // &
-            '<a:p/></a:txBody><a:tcPr/></a:tc></a:tr><a:tr h="370840"><a:tc><a:txBody><a:bodyPr/><a:p><a:r>' // &
+            '<a:p/></a:txBody><a:tcPr/></a:tc></a:tr><a:tr h="370840"><a:tc rowSpan="2"><a:txBody><a:bodyPr/><a:p><a:r>' // &
             '<a:t>a</a:t></a:r></a:p></a:txBody><a:tcPr marL="182880"><a:lnB w="25400"><a:solidFill>' // &
             '<a:srgbClr val="FF0000"/></a:solidFill></a:lnB></a:tcPr></a:tc><a:tc><a:txBody><a:bodyPr/><a:p>' // &
-            '<a:r><a:t>b</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData>' // &
+            '<a:r><a:t>b</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr><a:tr h="370840"><a:tc vMerge="1">' // &
+            '<a:txBody><a:bodyPr/><a:p/></a:txBody><a:tcPr/></a:tc><a:tc><a:txBody><a:bodyPr/><a:p><a:r>' // &
+            '<a:t>d</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData>' // &
             '</a:graphic></p:graphicFrame><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="5" name="Plain"/>' // &
             '<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="914400" y="2743200"/>' // &
             '<a:ext cx="1524000" cy="370840"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.' // &
@@ -2128,9 +2131,12 @@ contains
         call check(d%shapes(sh)%kind == SHAPE_TABLE .and. d%shapes(sh)%x == 914400 .and. t > 0, &
             "a table shape at its frame")
         if (t <= 0) return
-        call check(all(d%tables(t)%grid == [2400, 2400]) .and. size(d%tables(t)%rows) == 2, &
-            "its grid of 2400 twips a column and two rows")
-        if (size(d%tables(t)%rows) /= 2) return
+        call check(all(d%tables(t)%grid == [2400, 2400]) .and. size(d%tables(t)%rows) == 3, &
+            "its grid of 2400 twips a column and three rows")
+        if (size(d%tables(t)%rows) /= 3) return
+        call check(d%tables(t)%rows(3)%cells(1)%fill == int(z'CCCCCC') .and. &
+            d%tables(t)%rows(3)%cells(2)%fill == int(z'EEEEEE'), &
+            "a merged cell in its first row's band all the way down, the cell beside it in its own")
         call check(size(d%tables(t)%rows(1)%cells) == 1 .and. d%tables(t)%rows(1)%cells(1)%span == 2, &
             "a header cell spanning both columns")
         q = d%blocks(d%tables(t)%rows(1)%cells(1)%blocks(1))%index
