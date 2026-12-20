@@ -440,8 +440,9 @@ contains
     end subroutine pptx_slide_duplicate
 
     subroutine pptx_slide_new(d, after, st)
-        !! A new slide after slide `after` (0: first) on that slide's layout
-        !! (else the master's first), with the layout's placeholders empty.
+        !! A new slide after slide `after` (0: first) on that slide's layout,
+        !! with the layout's placeholders empty; blank in a deck without
+        !! layouts.
         type(pptx_t), intent(inout) :: d
         integer, intent(in) :: after
         type(status_t), intent(out) :: st
@@ -459,16 +460,18 @@ contains
         part = target(d, part_of(d, pres, st), xml_attr(x, ids(max(1, after)), "r:id"))
         lp = part_of(d, part, st)
         layout = target(d, lp, "", REL_LAYOUT)
+        shapes = ""
+        rels_text = ""
+        ! a deck without layouts: a blank slide
         if (len(layout) == 0) then
-            st = status_fail(STD_ERR_FORMAT, "the slide has no layout")
-            return
+            ltext = '<p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>'
+        else
+            ! the layout's placeholders, empty
+            call package_part(d%pkg, layout, ltext, st)
+            if (.not. st%ok()) return
         end if
-        ! the layout's placeholders, empty
-        call package_part(d%pkg, layout, ltext, st)
-        if (.not. st%ok()) return
         call xml_parse(ltext, l, st)
         if (.not. st%ok()) return
-        shapes = ""
         n = 1
         do e = 1, size(l%nodes)
             if (l%nodes(e)%kind /= XML_ELEMENT) cycle
@@ -498,9 +501,10 @@ contains
             '2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld>' // &
             '<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' // &
             shapes // '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>'
-        rels_text = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://' // &
-            'schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' // REL_LAYOUT // &
-            '" Target="../slideLayouts/' // layout(index(layout, "/", back=.true.) + 1:) // '"/></Relationships>'
+        if (len(layout) > 0) rels_text = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' // &
+            REL_LAYOUT // '" Target="../slideLayouts/' // layout(index(layout, "/", back=.true.) + 1:) // &
+            '"/></Relationships>'
         call new_slide_part(d, pres, x, ids, after, body, rels_text, rid, st)
     contains
         integer function first_child(doc, node, local) result(c)
