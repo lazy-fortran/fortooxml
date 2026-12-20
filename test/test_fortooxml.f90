@@ -2848,6 +2848,12 @@ contains
         spec%geometry = "ellipse"
         call d%shape_add(1, spec, b, st)
         call check(st%ok() .and. b == 3, "an ellipse added as shape 3")
+        ! the ellipse sent behind the box and brought to the front again
+        call d%shape_order(1, b, "back", st)
+        call check(st%ok() .and. d%shapes(d%slides(1)%shapes(1))%id == b .and. &
+            d%shapes(d%slides(1)%shapes(2))%id == a, "the ellipse behind the box")
+        call d%shape_order(1, b, "front", st)
+        call check(st%ok() .and. d%shapes(d%slides(1)%shapes(2))%id == b, "and in front again")
         ! (a black line: the test deck has no theme for the style's colour)
         spec = shape_spec_t(line="000000")
         spec%route = "elbow"

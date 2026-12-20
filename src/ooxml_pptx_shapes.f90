@@ -207,6 +207,62 @@ contains
         call sh_commit(d, k, p, st)
     end subroutine pptx_shape_delete
 
+    module subroutine pptx_shape_order(d, slide, id, where, st)
+        !! Shape id of the slide drawn in front of all others (front),
+        !! behind all (back), or one step forward or backward among the
+        !! slide's shapes.
+        class(pptx_t), intent(inout) :: d
+        integer, intent(in) :: slide, id
+        character(*), intent(in) :: where
+        type(status_t), intent(out) :: st
+        integer :: k, tree, el, c, n, at
+        integer, allocatable :: kids(:)
+        type(xml_patch_t), allocatable :: p(:)
+        character(len=:), allocatable :: moved
+        if (.not. sh_slide_ok(d, slide, k, tree, st)) return
+        el = sh_find(d, k, tree, id)
+        if (el == 0) then
+            st = status_fail(STD_ERR_ARGUMENT, "no shape " // itoa(id) // " on slide " // itoa(slide))
+            return
+        end if
+        ! the drawn children of the tree, in order
+        allocate (kids(0))
+        c = d%parts(k)%xml%nodes(tree)%first
+        do while (c > 0)
+            if (d%parts(k)%xml%nodes(c)%kind == XML_ELEMENT) then
+                select case (xml_local(d%parts(k)%xml, c))
+                case ("sp", "pic", "grpSp", "graphicFrame", "cxnSp", "AlternateContent", "contentPart")
+                    kids = [kids, c]
+                end select
+            end if
+            c = d%parts(k)%xml%nodes(c)%next
+        end do
+        n = size(kids)
+        at = findloc(kids, el, 1)
+        select case (where)
+        case ("front"); c = kids(n)
+        case ("back"); c = kids(1)
+        case ("forward"); c = kids(min(n, at + 1))
+        case ("backward"); c = kids(max(1, at - 1))
+        case default
+            st = status_fail(STD_ERR_ARGUMENT, "order is front, back, forward or backward")
+            return
+        end select
+        if (c == el) return
+        associate (x => d%parts(k)%xml)
+            moved = x%text(x%nodes(el)%open_lo:x%nodes(el)%close_hi)
+            if (findloc(kids, c, 1) > at) then
+                ! after the shape it passes
+                p = [sh_patch(x%nodes(el)%open_lo, x%nodes(el)%close_hi, ""), &
+                    sh_patch(x%nodes(c)%close_hi + 1, x%nodes(c)%close_hi, moved)]
+            else
+                p = [sh_patch(x%nodes(c)%open_lo, x%nodes(c)%open_lo - 1, moved), &
+                    sh_patch(x%nodes(el)%open_lo, x%nodes(el)%close_hi, "")]
+            end if
+        end associate
+        call sh_commit(d, k, p, st)
+    end subroutine pptx_shape_order
+
     module subroutine pptx_shape_connect(d, slide, from, to, spec, id, st)
         class(pptx_t), intent(inout) :: d
         integer, intent(in) :: slide, from, to
