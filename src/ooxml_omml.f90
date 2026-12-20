@@ -79,6 +79,7 @@ contains
                     a%noads(id)%num_id = r1
                     a%noads(id)%den_id = r2
                     a%noads(id)%fraction_rule = .not. n%no_bar
+                    a%noads(id)%skewed = n%skewed
                     call append(a, head, tail, id)
                 end if
             case (M_SUP, M_SUB, M_SUBSUP)
