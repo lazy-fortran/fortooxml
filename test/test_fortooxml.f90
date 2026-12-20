@@ -77,7 +77,9 @@ contains
     function PIE_CHART() result(t)
         character(len=:), allocatable :: t
         t = '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:title/>' // &
-            '<c:plotArea><c:pieChart><c:varyColors val="1"/><c:ser><c:tx><c:v>Share</c:v></c:tx><c:val><c:numLit>' // &
+            '<c:plotArea><c:pieChart><c:varyColors val="1"/><c:ser><c:tx><c:v>Share</c:v></c:tx>' // &
+            '<c:explosion val="5"/><c:dPt><c:idx val="1"/><c:explosion val="20"/></c:dPt><c:dLbls><c:showVal ' // &
+            'val="0"/><c:showPercent val="1"/></c:dLbls><c:val><c:numLit>' // &
             '<c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>3</c:v></c:pt></c:numLit>' // &
             '</c:val></c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>'
     end function PIE_CHART
@@ -2774,6 +2776,8 @@ contains
             c%series(1)%x(2) == 45001d0 .and. c%cat_axis%num_fmt == "dd.mm.yyyy", "a scatter chart's x values and format")
         call chart_read(PIE_CHART(), theme, c, st)
         call check(c%kind == CHART_PIE .and. c%title == "Share" .and. c%vary_colors, "a pie titled by its series")
+        call check(c%series(1)%label_percent .and. .not. c%series(1)%label_value .and. c%series(1)%explosion == 5 &
+            .and. all(c%series(1)%point_explosion == [-1, 20]), "a pie's percentages and its pulled-out slices")
     end subroutine check_chart
 
     subroutine check_toc_links()

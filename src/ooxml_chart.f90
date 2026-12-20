@@ -239,6 +239,17 @@ contains
                         end if
                         if (len(val_cache_format) == 0) val_cache_format = xml_content(x, find(x, find(x, &
                             find(x, find(x, s, "val"), "numRef"), "numCache"), "formatCode"))
+                        ! data labels: the series', else the chart group's
+                        e = find(x, s, "dLbls")
+                        if (e == 0) e = find(x, g, "dLbls")
+                        if (e > 0 .and. val(x, find(x, e, "delete")) /= "1") then
+                            ser%label_value = val(x, find(x, e, "showVal")) == "1"
+                            ser%label_percent = val(x, find(x, e, "showPercent")) == "1"
+                            ser%label_category = val(x, find(x, e, "showCatName")) == "1"
+                        end if
+                        if (find(x, s, "explosion") > 0) ser%explosion = int(num(val(x, find(x, s, "explosion"))))
+                        allocate (ser%point_explosion(size(ser%values)))
+                        ser%point_explosion = -1
                         allocate (ser%point_fill(size(ser%values)))
                         ser%point_fill = -1
                         p = x%nodes(s)%first
@@ -248,6 +259,9 @@ contains
                                     idx = int(num(val(x, find(x, p, "idx")))) + 1
                                     if (idx >= 1 .and. idx <= size(ser%point_fill) .and. find(x, p, "spPr") > 0) &
                                         call fill_of(x, find(x, p, "spPr"), theme, ser%point_fill(idx), k)
+                                    if (idx >= 1 .and. idx <= size(ser%point_explosion) .and. &
+                                        find(x, p, "explosion") > 0) &
+                                        ser%point_explosion(idx) = int(num(val(x, find(x, p, "explosion"))))
                                 end if
                             end if
                             p = x%nodes(p)%next
