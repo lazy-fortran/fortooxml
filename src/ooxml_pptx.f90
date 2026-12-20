@@ -1966,13 +1966,13 @@ contains
             at(d, k, pr, "firstCol") == "1", at(d, k, pr, "lastCol") == "1", at(d, k, pr, "bandRow") == "1", &
             at(d, k, pr, "bandCol") == "1"]
         sty = 0
+        id = ""
+        if (pr > 0) then
+            j = child(d, k, pr, "tableStyleId")
+            if (j > 0) id = trim(xml_content(d%parts(k)%xml, j))
+        end if
         ts = part_of(d, "ppt/tableStyles.xml", st)
         if (ts > 0) then
-            id = ""
-            if (pr > 0) then
-                j = child(d, k, pr, "tableStyleId")
-                if (j > 0) id = trim(xml_content(d%parts(k)%xml, j))
-            end if
             ! a table without a style id has none (PowerPoint draws it plain);
             ! a table without tblPr takes the deck's default
             if (pr == 0) id = at(d, ts, d%parts(ts)%xml%root, "def")
@@ -2109,6 +2109,13 @@ contains
                 if (sp == 0) cycle
                 call style_part(sp, q == 1, r, col, color, bold)
             end do
+            ! PowerPoint's built-in "No Style, Table Grid", which decks name
+            ! without defining: lines of 1 pt in the text colour round every cell
+            if (sty == 0 .and. id == "{5940675A-B579-460E-94D1-54222C63F5DA}") then
+                do q = 1, 4
+                    cell%tc%edge(q) = border_t(style=BORDER_SINGLE, size=8, color=max(0, d%theme_colors(1)))
+                end do
+            end if
             ! the cell's own properties
             tcpr = child(d, k, tc, "tcPr")
             if (tcpr > 0) then
