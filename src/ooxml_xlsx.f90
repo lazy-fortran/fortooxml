@@ -593,6 +593,7 @@ contains
         type(sheet_cell_t) :: cell
         type(sheet_t), allocatable :: grown(:)
         integer :: c, r, e, row, col, k, mn, mx, maxc, maxr, ps, rowstyle
+        integer :: kept(4)
         real :: w
         call package_part(d%pkg, name, text, st)
         if (.not. st%ok()) return
@@ -728,6 +729,22 @@ contains
             s%area = 0
             e = next_el(x, e)
         end do
+        ! frozen rows and columns: the first view's pane, frozen
+        e = first(x, first(x, first(x, x%root, "sheetViews"), "sheetView"), "pane")
+        if (e > 0) then
+            if (index(xml_attr(x, e, "state"), "frozen") == 1) then
+                s%freeze_cols = nint(num(xml_attr(x, e, "xSplit")))
+                s%freeze_rows = nint(num(xml_attr(x, e, "ySplit")))
+            end if
+        end if
+        ! the range with filter buttons
+        e = first(x, x%root, "autoFilter")
+        if (e > 0) then
+            kept = s%area
+            call print_area(xml_attr(x, e, "ref"), s%area)
+            s%filter = s%area
+            s%area = kept
+        end if
         e = first(x, x%root, "pageMargins")
         if (e > 0) then
             s%margins(1) = real(72 * num(xml_attr(x, e, "left")))
