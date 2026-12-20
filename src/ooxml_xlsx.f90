@@ -450,6 +450,12 @@ contains
         end do
         if (size(d%cell_styles) == 0) d%cell_styles = [cell_style_t()]
     contains
+        logical function off(v)
+            !! A boolean attribute that switches its property off.
+            character(*), intent(in) :: v
+            off = v == "0" .or. v == "false"
+        end function off
+
         type(rprops_t) function font(f) result(rp)
             integer, intent(in) :: f
             integer :: e2
@@ -459,10 +465,13 @@ contains
             rp%color = 0
             e2 = first(x, f, "sz")
             if (e2 > 0) rp%size = nint(2 * num(xml_attr(x, e2, "val")))
-            if (first(x, f, "b") > 0) rp%bold = merge(0, 1, xml_attr(x, first(x, f, "b"), "val") == "0")
-            if (first(x, f, "i") > 0) rp%italic = merge(0, 1, xml_attr(x, first(x, f, "i"), "val") == "0")
-            if (first(x, f, "u") > 0) rp%underline = 1
-            if (first(x, f, "strike") > 0) rp%strike = 1
+            ! <u val="none"/> and <strike val="0"/> switch them off
+            if (first(x, f, "u") > 0) then
+                if (xml_attr(x, first(x, f, "u"), "val") /= "none") rp%underline = 1
+            end if
+            if (first(x, f, "strike") > 0) rp%strike = merge(0, 1, off(xml_attr(x, first(x, f, "strike"), "val")))
+            if (first(x, f, "b") > 0) rp%bold = merge(0, 1, off(xml_attr(x, first(x, f, "b"), "val")))
+            if (first(x, f, "i") > 0) rp%italic = merge(0, 1, off(xml_attr(x, first(x, f, "i"), "val")))
             e2 = first(x, f, "name")
             if (e2 > 0) rp%font = xml_attr(x, e2, "val")
             e2 = first(x, f, "color")
