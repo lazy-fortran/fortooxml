@@ -3093,12 +3093,34 @@ contains
             if (find_cell(s, 1, 3) > 0) call check(s%cells(find_cell(s, 1, 3))%formula == "A1*2", &
                 "the formula back at A1")
         end associate
+        ! a filter hiding the second of rows 2 and 3, then the top row frozen
+        call xlsx_filter(d, 1, 1, 1, 3, 4, [.false., .true.], st)
+        call check(st%ok(), "a filter set")
+        if (allocated(d%sheets(1)%row_hidden)) then
+            if (size(d%sheets(1)%row_hidden) >= 3) call check(d%sheets(1)%row_hidden(3) .and. &
+                .not. d%sheets(1)%row_hidden(2), "the filtered row hidden, the other shown")
+        end if
+        call check(index(sheet_xml(d), '<autoFilter ref="A1:D3"/>') > 0, "the filter's range written")
+        call xlsx_freeze(d, 1, 2, 1, st)
+        call check(st%ok() .and. index(sheet_xml(d), 'ySplit="1"') > 0 .and. index(sheet_xml(d), 'state="frozen"') > 0, &
+            "the top row frozen")
+        call xlsx_filter(d, 1, 1, 1, 3, 4, [.false., .false.], st)
+        call check(index(sheet_xml(d), "<autoFilter") == 0, "the filter taken away")
         call xlsx_save(d, "/tmp/fortooxml-edited.xlsx", st)
         call check(st%ok(), "the edited workbook saves")
         call xlsx_open_file("/tmp/fortooxml-edited.xlsx", d, st)
         call check(st%ok(), "and opens again")
         if (st%ok()) call check(find_cell(d%sheets(1), 5, 2) > 0, "with its edits")
     end subroutine check_workbook
+
+    function sheet_xml(d) result(t)
+        !! The first sheet's XML as the package now holds it.
+        use ooxml_package, only: package_part
+        type(xlsx_t), intent(in) :: d
+        character(len=:), allocatable :: t
+        type(status_t) :: st
+        call package_part(d%pkg, trim(d%sheet_parts(1)), t, st)
+    end function sheet_xml
 
     integer function find_cell(s, row, col) result(k)
         !! The cell (row, col) of sheet s, 0 for none.
