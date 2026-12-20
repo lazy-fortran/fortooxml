@@ -1852,6 +1852,18 @@ contains
             end if
             tr = d%parts(k)%xml%nodes(tr)%next
         end do
+        ! a merged cell is filled as its first row's cell all the way down,
+        ! not banded row by row
+        do r = 2, size(d%tables(t)%rows)
+            do c = 1, size(d%tables(t)%rows(r)%cells)
+                if (d%tables(t)%rows(r)%cells(c)%vmerge /= VMERGE_CONTINUE) cycle
+                do j = 1, size(d%tables(t)%rows(r - 1)%cells)
+                    if (d%tables(t)%rows(r - 1)%cells(j)%col /= d%tables(t)%rows(r)%cells(c)%col) cycle
+                    d%tables(t)%rows(r)%cells(c)%fill = d%tables(t)%rows(r - 1)%cells(j)%fill
+                    d%tables(t)%rows(r)%cells(c)%tc%fill = d%tables(t)%rows(r - 1)%cells(j)%tc%fill
+                end do
+            end do
+        end do
         s%kind = SHAPE_TABLE
         s%x = nint(tf(1) + tf(3) * num(at(d, k, child(d, k, x, "off"), "x")), int64)
         s%y = nint(tf(2) + tf(4) * num(at(d, k, child(d, k, x, "off"), "y")), int64)
