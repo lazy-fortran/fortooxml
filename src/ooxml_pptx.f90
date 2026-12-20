@@ -115,6 +115,7 @@ module ooxml_pptx
         procedure :: shape_set => pptx_shape_set
         procedure :: shape_delete => pptx_shape_delete
         procedure :: shape_connect => pptx_shape_connect
+        procedure :: shape_order => pptx_shape_order
         procedure :: insert => pptx_e_insert
         procedure :: delete => pptx_e_delete
         procedure :: split => pptx_e_split
@@ -245,6 +246,12 @@ module ooxml_pptx
             integer, intent(in) :: slide, id
             type(status_t), intent(out) :: st
         end subroutine pptx_shape_delete
+        module subroutine pptx_shape_order(d, slide, id, where, st)
+            class(pptx_t), intent(inout) :: d
+            integer, intent(in) :: slide, id
+            character(*), intent(in) :: where
+            type(status_t), intent(out) :: st
+        end subroutine pptx_shape_order
         module subroutine pptx_shape_connect(d, slide, from, to, spec, id, st)
             class(pptx_t), intent(inout) :: d
             integer, intent(in) :: slide, from, to
