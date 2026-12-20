@@ -2269,8 +2269,12 @@ contains
             'val="FF0000"/></a:solidFill></p:spPr></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="End">' // &
             '<a:hlinkClick r:id="" action="ppaction://hlinkshowjump?jump=endshow"/></p:cNvPr><p:cNvSpPr/>' // &
             '<p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="914400"/><a:ext cx="914400" cy="914400"/>' // &
-            '</a:xfrm><a:prstGeom prst="rect"/></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr>' // &
-            '<a:hlinkClick r:id="rId2"/></a:rPr><a:t>web</a:t></a:r></a:p></p:txBody></p:sp></p:spTree>' // &
+            '</a:xfrm><a:prstGeom prst="rect"/></p:spPr><p:txBody><a:bodyPr/><a:p><a:pPr><a:buChar char="-"/>' // &
+            '</a:pPr><a:r><a:rPr><a:solidFill><a:srgbClr val="112233"/></a:solidFill></a:rPr><a:t></a:t></a:r>' // &
+            '<a:r><a:rPr>' // &
+            '<a:hlinkClick r:id="rId2"/></a:rPr><a:t>web</a:t></a:r></a:p><a:p><a:pPr><a:buChar char="-"/>' // &
+            '</a:pPr><a:r><a:rPr><a:hlinkClick r:id="rId2"/></a:rPr><a:t>link</a:t></a:r></a:p>' // &
+            '</p:txBody></p:sp></p:spTree>' // &
             '</p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/slide2.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree/>' // &
             '</p:cSld></p:sld>'))
@@ -2281,7 +2285,9 @@ contains
         call check(d%shapes(d%slides(1)%shapes(1))%action == "slide:2", "a shape that jumps to the second slide")
         call check(d%shapes(d%slides(1)%shapes(2))%action == "end", "a shape that ends the show")
         q = d%blocks(d%shapes(d%slides(1)%shapes(2))%blocks(1))%index
-        call check(d%runs(d%paras(q)%first_run)%link == "url:https://example.org/", "a run linked to a web address")
+        call check(d%runs(d%paras(q)%first_run + 1)%link == "url:https://example.org/", "a run linked to a web address")
+        q = d%blocks(d%shapes(d%slides(1)%shapes(2))%blocks(2))%index
+        call check(d%paras(q)%label_rp%color /= d%theme_colors(11), "a bullet before a link not in the link's colour")
         call check(.not. d%para_space_max, "slides add a paragraph's space before to the space after the one above")
     end subroutine check_slide_actions
 
