@@ -1820,7 +1820,13 @@ contains
             '<p:embed/><p:pic><p:nvPicPr><p:cNvPr id="6" name="Object 2"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>' // &
             '<p:blipFill><a:blip r:embed="rId1"/><a:stretch/></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/>' // &
             '<a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr></p:pic></p:oleObj>' // &
-            '</a:graphicData></a:graphic></p:graphicFrame></mc:Fallback></mc:AlternateContent></p:spTree></p:cSld></p:sld>'))
+            '</a:graphicData></a:graphic></p:graphicFrame></mc:Fallback></mc:AlternateContent>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="7" name="Banner"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>' // &
+            '<a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/><a:blipFill>' // &
+            '<a:blip r:embed="rId1"><a:alphaModFix amt="36000"/></a:blip><a:stretch/></a:blipFill></p:spPr>' // &
+            '<p:style><a:lnRef idx="0"><a:srgbClr val="000000"/></a:lnRef><a:fillRef idx="1"><a:srgbClr ' // &
+            'val="0000FF"/></a:fillRef><a:effectRef idx="0"><a:srgbClr val="000000"/></a:effectRef><a:fontRef ' // &
+            'idx="minor"><a:srgbClr val="000000"/></a:fontRef></p:style></p:sp></p:spTree></p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/_rels/slide2.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
             'Type="' // RELS // 'image" Target="../media/sky.png"/></Relationships>'))
         call zip_finish(z, bytes)
@@ -1867,8 +1873,10 @@ contains
             if (allocated(g%alphas)) call check(all(g%alphas == [100000, 0]), "each stop's opacity")
         end associate
         call check(d%shapes(d%slides(2)%shapes(2))%fill_alpha == 40000, "a see-through fill's opacity")
-        call check(size(d%slides(2)%shapes) == 4, "two embedded objects")
-        if (size(d%slides(2)%shapes) /= 4) return
+        call check(size(d%slides(2)%shapes) == 5, "two embedded objects and a picture-filled shape")
+        if (size(d%slides(2)%shapes) /= 5) return
+        call check(d%shapes(d%slides(2)%shapes(5))%fill == -1 .and. d%shapes(d%slides(2)%shapes(5))%alpha == 36000, &
+            "a picture fill replaces the style's colour fill, so a faded picture shows no colour behind it")
         call check(d%shapes(d%slides(2)%shapes(3))%image == "ppt/media/sky.png" .and. &
             d%shapes(d%slides(2)%shapes(4))%image == "ppt/media/sky.png", &
             "embedded objects as their pictures, also from a fallback")

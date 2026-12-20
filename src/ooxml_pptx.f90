@@ -2246,8 +2246,8 @@ contains
                 if (size(bg_gradient%colours) > 0) s%fill = -1
             end if
         end if
-        if (f == 0 .and. child(d, k, spr, "noFill") == 0) then
-            ! a style's fill reference
+        if (f == 0 .and. child(d, k, spr, "noFill") == 0 .and. child(d, k, spr, "blipFill") == 0) then
+            ! a style's fill reference, unless a picture fills the shape
             f = path(d, k, sp, [character(8) :: "style", "fillRef"])
             if (f > 0) then
                 if (num(at(d, k, f, "idx")) > 0) then
