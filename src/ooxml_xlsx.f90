@@ -813,14 +813,22 @@ contains
     subroutine print_scale(d, s)
         !! Widths and heights as Excel prints them. Columns count in the
         !! default font's digit width, which the screen rounds to whole pixels
-        !! at 96 dpi and print to whole dots at 600 dpi, rounded up (Calibri 11: 7 px,
-        !! 5.25 pt on screen; 47 dots, 5.64 pt in print, 7.5 % wider); rows
-        !! were scaled as they were read.
+        !! at 96 dpi and print to whole dots at 600 dpi (Calibri 11: 7 px,
+        !! 5.25 pt on screen; 47 dots, 5.64 pt in print, 7.5 % wider; Arial
+        !! 10: 46 dots, 5.1 % wider); rows were scaled as they were read.
         type(xlsx_t), intent(inout) :: d
         type(sheet_t), intent(inout) :: s
-        real :: fx
+        real :: fx, dots
         integer :: k
-        fx = ceiling(d%digit_em * d%default_rp%size / 2.0 * 600.0 / 72.0) * 72.0 / 600.0 / (0.75 * d%digit)
+        dots = d%digit_em * d%default_rp%size / 2.0 * 600.0 / 72.0
+        ! Calibri 11's 46.5 dots print as 47, Arial 10's 46.3 as 46
+        ! (Excel's PDFs: columns 7.4 % and 5.1 % wider than on screen)
+        if (d%digit_em > 0.55) then
+            dots = real(nint(dots))
+        else
+            dots = real(ceiling(dots))
+        end if
+        fx = dots * 72.0 / 600.0 / (0.75 * d%digit)
         if (d%default_rp%size <= 0) fx = 1.0
         s%col_width = s%col_width * fx
         s%default_width = s%default_width * fx

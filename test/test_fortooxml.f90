@@ -31,6 +31,7 @@ program test_fortooxml
     call check_written()
     call check_format()
     call check_page_setup_defaults()
+    call check_arial_width()
     call check_track()
     call check_tables_pictures()
     call check_binding()
@@ -3140,6 +3141,43 @@ contains
         if (q > d%n_paras) return
         if (allocated(d%paras(q)%label)) s = d%paras(q)%label
     end function label_of
+
+    subroutine check_arial_width()
+        !! A workbook in Arial 10: the default 64 px column prints with Arial's
+        !! 46.3-dot digit as 46 dots at 600 dpi, 5.1 % wider (50.47 pt).
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(xlsx_t) :: d
+        type(status_t) :: st
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<Relationships xmlns="http://schemas.openxmlformats.org/' // &
+            'package/2006/relationships"><Relationship Id="rId1" Type="' // RELS // 'officeDocument" ' // &
+            'Target="xl/workbook.xml"/></Relationships>'))
+        call zip_add(z, "xl/_rels/workbook.xml.rels", str_to_bytes('<Relationships xmlns="http://schemas.' // &
+            'openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' // RELS // &
+            'worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId3" Type="' // RELS // &
+            'styles" Target="styles.xml"/></Relationships>'))
+        call zip_add(z, "xl/workbook.xml", str_to_bytes('<workbook ' // NSS // '><sheets><sheet name="A" ' // &
+            'sheetId="1" r:id="rId1"/></sheets></workbook>'))
+        call zip_add(z, "xl/styles.xml", str_to_bytes('<styleSheet ' // NSS // '><fonts><font><sz val="10"/>' // &
+            '<name val="Arial"/></font></fonts><cellXfs><xf numFmtId="0" fontId="0"/></cellXfs></styleSheet>'))
+        call zip_add(z, "xl/worksheets/sheet1.xml", str_to_bytes('<worksheet ' // NSS // '><sheetData><row r="1">' // &
+            '<c r="A1"><v>1</v></c></row></sheetData></worksheet>'))
+        call zip_finish(z, bytes)
+        call xlsx_open(bytes, d, st)
+        call check(st%ok() .and. size(d%sheets) == 1, "an Arial workbook opens")
+        if (size(d%sheets) /= 1) return
+        call check(abs(d%sheets(1)%default_width - 48.0 * 46.0 * 0.12 / 5.25) < 1.0e-3, &
+            "Arial 10's columns print 5.1 % wider")
+    end subroutine check_arial_width
 
     subroutine check_workbook()
         !! Excel's number formats on known values, and a workbook of one sheet
