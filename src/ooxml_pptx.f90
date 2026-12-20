@@ -979,6 +979,7 @@ contains
         character(len=:), allocatable :: v
         integer :: c
         type(gradient_t) :: g
+        type(shadow_t) :: sh
         if (rpr <= 0) return
         if (xml_has_attr(d%parts(k)%xml, rpr, "sz")) rp%size = nint(num(at(d, k, rpr, "sz")) / 50)
         ! kerning from this size on, hundredths of a point (0 none)
@@ -1007,6 +1008,16 @@ contains
             end if
         end if
         if (xml_has_attr(d%parts(k)%xml, rpr, "spc")) rp%spacing = nint(num(at(d, k, rpr, "spc")) / 5)
+        ! a text shadow; an empty effect list removes an inherited one
+        c = child(d, k, rpr, "effectLst")
+        if (c > 0) then
+            sh = shadow_of(d, k, c)
+            rp%shadow = sh%color
+            rp%shadow_alpha = sh%alpha
+            rp%shadow_dx = nint(100.0 * sh%dist * cos(sh%dir * acos(-1.0) / 180.0))
+            rp%shadow_dy = nint(100.0 * sh%dist * sin(sh%dir * acos(-1.0) / 180.0))
+            rp%shadow_blur = nint(100.0 * sh%blur)
+        end if
         c = child(d, k, rpr, "latin")
         if (c > 0) then
             v = at(d, k, c, "typeface")
@@ -1267,6 +1278,49 @@ contains
             end if
         end do
     end subroutine background_fill
+
+    type(shadow_t) function shadow_of(d, k, lst, ph) result(sh)
+        !! The outer shadow (a:outerShdw) of effect list `lst`, none without
+        !! one; a theme style's phClr is ph.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, lst
+        integer, intent(in), optional :: ph
+        integer :: e
+        sh = shadow_t()
+        e = child(d, k, lst, "outerShdw")
+        if (e <= 0) return
+        sh%color = color_of(d, k, e, ph)
+        sh%alpha = alpha_of(d, k, e)
+        sh%blur = real(num(at(d, k, e, "blurRad"))) / 12700.0
+        sh%dist = real(num(at(d, k, e, "dist"))) / 12700.0
+        sh%dir = real(num(at(d, k, e, "dir"))) / 60000.0
+        if (xml_has_attr(d%parts(k)%xml, e, "sx")) sh%sx = real(num(at(d, k, e, "sx"))) / 100000.0
+        if (xml_has_attr(d%parts(k)%xml, e, "sy")) sh%sy = real(num(at(d, k, e, "sy"))) / 100000.0
+    end function shadow_of
+
+    type(shadow_t) function style_shadow(d, n, ph) result(sh)
+        !! The shadow of the n-th effect style of the theme, its phClr ph.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: n, ph
+        integer :: t, lst, e, j
+        sh = shadow_t()
+        t = d%theme_part
+        if (t <= 0 .or. n <= 0) return
+        lst = path(d, t, d%parts(t)%xml%root, [character(14) :: "themeElements", "fmtScheme", "effectStyleLst"])
+        if (lst <= 0) return
+        e = d%parts(t)%xml%nodes(lst)%first
+        j = 0
+        do while (e > 0)
+            if (d%parts(t)%xml%nodes(e)%kind == XML_ELEMENT) then
+                j = j + 1
+                if (j == n) then
+                    if (child(d, t, e, "effectLst") > 0) sh = shadow_of(d, t, child(d, t, e, "effectLst"), ph)
+                    return
+                end if
+            end if
+            e = d%parts(t)%xml%nodes(e)%next
+        end do
+    end function style_shadow
 
     subroutine style_fill(d, list, n, ph, c, g, image)
         !! The n-th fill of a theme's style list (fillStyleLst or
@@ -2296,6 +2350,14 @@ contains
                         s%gradient, style_image)
                 end if
             end if
+        end if
+        ! its shadow: the shape's own effects, else its style's from the theme
+        f = child(d, k, spr, "effectLst")
+        if (f > 0) then
+            s%shadow = shadow_of(d, k, f)
+        else
+            f = path(d, k, sp, [character(9) :: "style", "effectRef"])
+            if (f > 0) s%shadow = style_shadow(d, int(num(at(d, k, f, "idx"))), color_of(d, k, f))
         end if
         s%line = -1
         ln = child(d, k, spr, "ln")
