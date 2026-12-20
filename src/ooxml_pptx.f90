@@ -2117,6 +2117,11 @@ contains
                         call motion_points(at(d, s, b, "path"), m%path)
                     case ("animClr")
                         m%kind = "colour"
+                        q = child(d, s, b, "to")
+                        if (q > 0) m%colour_to = color_of(d, s, q)
+                        q = path(d, s, b, [character(8) :: "by", "hsl"])
+                        if (q > 0) m%hsl_by = [real(num(at(d, s, q, "h"))) / 60000.0, &
+                            real(num(at(d, s, q, "s"))) / 100000.0, real(num(at(d, s, q, "l"))) / 100000.0]
                     case default
                         m%kind = ""
                     end select

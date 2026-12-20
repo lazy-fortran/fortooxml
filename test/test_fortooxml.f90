@@ -2202,7 +2202,10 @@ contains
             '</p:stCondLst><p:childTnLst><p:par><p:cTn id="13"><p:childTnLst><p:par><p:cTn id="14" ' // &
             'presetID="0" presetClass="path" nodeType="clickEffect"><p:childTnLst><p:animMotion origin="layout" ' // &
             'path="M 0 0 L 0.25 0 C 0.25 0.1 0.25 0.1 0.25 0.2 E"><p:cBhvr><p:cTn id="15" dur="2000"/><p:tgtEl>' // &
-            '<p:spTgt spid="2"/></p:tgtEl></p:cBhvr></p:animMotion></p:childTnLst></p:cTn></p:par>' // &
+            '<p:spTgt spid="2"/></p:tgtEl></p:cBhvr></p:animMotion><p:animClr clrSpc="hsl" dir="cw"><p:cBhvr>' // &
+            '<p:cTn id="16" dur="500"/><p:tgtEl><p:spTgt spid="2"/></p:tgtEl><p:attrNameLst><p:attrName>' // &
+            'fillcolor</p:attrName></p:attrNameLst></p:cBhvr><p:by><p:hsl h="0" s="12549" l="25098"/></p:by>' // &
+            '</p:animClr></p:childTnLst></p:cTn></p:par>' // &
             '</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq>' // &
             '</p:childTnLst></p:cTn></p:par></p:tnLst></p:timing></p:sld>'))
         call zip_finish(z, bytes)
@@ -2216,9 +2219,12 @@ contains
         call check(size(d%slides(1)%effects) == 3, "three effects")
         if (size(d%slides(1)%effects) /= 3) return
         associate (path => d%slides(1)%effects(3))
-            call check(path%class == "path" .and. path%step == 2 .and. size(path%motions) == 1, &
-                "a motion path on the second click")
-            if (size(path%motions) == 1) call check(path%motions(1)%kind == "motion" .and. &
+            call check(path%class == "path" .and. path%step == 2 .and. size(path%motions) == 2, &
+                "a motion path and a colour change on the second click")
+            if (size(path%motions) == 2) call check(path%motions(2)%kind == "colour" .and. &
+                path%motions(2)%attr == "fillcolor" .and. abs(path%motions(2)%hsl_by(3) - 0.25098) < 1e-5 .and. &
+                path%motions(2)%colour_to == -1, "the fill lightened by a quarter")
+            if (size(path%motions) == 2) call check(path%motions(1)%kind == "motion" .and. &
                 size(path%motions(1)%path, 2) == 18 .and. all(abs(path%motions(1)%path(:, 2) - [0.25, 0.0]) < 1e-6) &
                 .and. all(abs(path%motions(1)%path(:, 18) - [0.25, 0.2]) < 1e-6), &
                 "its line and its curve flattened into points")
