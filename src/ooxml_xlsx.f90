@@ -19,7 +19,7 @@ module ooxml_xlsx
     implicit none
     private
     public :: xlsx_t, xlsx_open, xlsx_open_file, excel_format, excel_locale, xlsx_set_cell, xlsx_save, &
-        xlsx_set_results
+        xlsx_set_results, xlsx_insert
 
     ! printed row heights over the heights in the file: rows of a custom
     ! height and rows of automatic height (Calibri 11 rows of 15 pt print
@@ -1235,6 +1235,218 @@ contains
             type(xlsx_t), intent(out) :: e
         end subroutine clear
     end subroutine xlsx_set_results
+
+    subroutine xlsx_insert(d, sheet, rows, at, n, st)
+        !! n rows (rows true) or columns inserted before row or column `at`
+        !! of sheet number `sheet` (n < 0: -n of them deleted from `at` on):
+        !! cells, merged ranges, the used range and column widths move, and
+        !! the formulas of every sheet and the workbook's names follow
+        !! (references into deleted cells become #REF!). The workbook is
+        !! read again; Excel recalculates on opening.
+        type(xlsx_t), intent(inout) :: d
+        integer, intent(in) :: sheet, at, n
+        logical, intent(in) :: rows
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: target, text, main
+        integer :: k
+        if (sheet < 1 .or. sheet > size(d%sheet_parts) .or. at < 1 .or. n == 0) then
+            st = status_fail(STD_ERR_FORMAT, "no such sheet, row or column")
+            return
+        end if
+        target = d%sheets(sheet)%name
+        do k = 1, size(d%sheet_parts)
+            call package_part(d%pkg, trim(d%sheet_parts(k)), text, st)
+            if (.not. st%ok()) return
+            main = text
+            text = moved_sheet(main, d%sheets(k)%name, k == sheet)
+            if (.not. st%ok()) return
+            call package_replace(d%pkg, trim(d%sheet_parts(k)), text)
+        end do
+        ! the workbook's defined names
+        call package_main(d%pkg, main, st)
+        if (st%ok()) then
+            call package_part(d%pkg, main, text, st)
+            if (st%ok()) call package_replace(d%pkg, main, moved_names(text))
+        end if
+        call reread()
+    contains
+        function moved_sheet(xmltext, name, own) result(out)
+            !! A sheet's XML after the change: its own cells, merges, used
+            !! range and columns moved when it is the changed sheet; its
+            !! formulas in any case.
+            character(*), intent(in) :: xmltext, name
+            logical, intent(in) :: own
+            character(len=:), allocatable :: out, moved_ref
+            type(xml_doc_t) :: x
+            type(xml_patch_t), allocatable :: ps(:)
+            integer :: e, r, c, f, rr, cr, cc, m
+            call xml_parse(xmltext, x, st)
+            if (.not. st%ok()) then
+                out = xmltext
+                return
+            end if
+            allocate (ps(0))
+            do e = 1, size(x%nodes)
+                if (x%nodes(e)%kind /= XML_ELEMENT) cycle
+                select case (xml_local(x, e))
+                case ("row")
+                    if (.not. own) cycle
+                    rr = int(num(xml_attr(x, e, "r")))
+                    if (rows .and. gone(rr)) then
+                        ps = [ps, patch(x%nodes(e)%open_lo, x%nodes(e)%close_hi, "")]
+                    else if (rows) then
+                        if (rr /= moved(rr)) ps = [ps, patch(x%nodes(e)%open_lo, x%nodes(e)%open_hi, &
+                            tag_with(x, e, "r", itoa(moved(rr))))]
+                    end if
+                case ("c")
+                    r = x%nodes(e)%parent
+                    if (own) then
+                        call cell_ref(xml_attr(x, e, "r"), cr, cc)
+                        if (rows .and. gone(cr)) cycle
+                        if (.not. rows .and. gone(cc)) then
+                            ps = [ps, patch(x%nodes(e)%open_lo, x%nodes(e)%close_hi, "")]
+                            cycle
+                        end if
+                        if (rows .and. moved(cr) /= cr) then
+                            ps = [ps, patch(x%nodes(e)%open_lo, x%nodes(e)%open_hi, &
+                                tag_with(x, e, "r", col_name(cc) // itoa(moved(cr))))]
+                        else if (.not. rows .and. moved(cc) /= cc) then
+                            ps = [ps, patch(x%nodes(e)%open_lo, x%nodes(e)%open_hi, &
+                                tag_with(x, e, "r", col_name(moved(cc)) // itoa(cr)))]
+                        end if
+                    end if
+                    f = first(x, e, "f")
+                    if (f > 0) then
+                        if (own .and. rows) then
+                            call cell_ref(xml_attr(x, e, "r"), cr, cc)
+                            if (gone(cr)) cycle
+                        end if
+                        if (x%nodes(f)%close_lo > x%nodes(f)%open_hi) &
+                            ps = [ps, patch(x%nodes(f)%open_hi + 1, x%nodes(f)%close_lo - 1, &
+                            escape(shift_formula(xml_content(x, f), name, target, rows, at, n)))]
+                    end if
+                case ("mergeCell", "dimension", "autoFilter", "hyperlink")
+                    if (.not. own) cycle
+                    m = len(xml_attr(x, e, "ref"))
+                    if (m == 0) cycle
+                    moved_ref = shift_formula(xml_attr(x, e, "ref"), target, target, rows, at, n)
+                    if (index(moved_ref, "#REF!") > 0) then
+                        if (xml_local(x, e) == "mergeCell") ps = [ps, patch(x%nodes(e)%open_lo, &
+                            x%nodes(e)%close_hi, "")]
+                    else if (moved_ref /= xml_attr(x, e, "ref")) then
+                        ps = [ps, patch(x%nodes(e)%open_lo, x%nodes(e)%open_hi, tag_with(x, e, "ref", moved_ref))]
+                    end if
+                case ("col")
+                    if (.not. own .or. rows) cycle
+                    call moved_cols(x, e, ps)
+                end select
+            end do
+            out = xml_serialize(x, ps)
+        end function moved_sheet
+
+        subroutine moved_cols(x, e, ps)
+            !! A <col min max> range of widths after columns moved.
+            type(xml_doc_t), intent(in) :: x
+            integer, intent(in) :: e
+            type(xml_patch_t), allocatable, intent(inout) :: ps(:)
+            integer :: lo, hi, a, b
+            character(len=:), allocatable :: t
+            lo = int(num(xml_attr(x, e, "min")))
+            hi = int(num(xml_attr(x, e, "max")))
+            if (n > 0) then
+                a = lo
+                b = hi
+                if (lo >= at) a = lo + n
+                if (hi >= at) b = hi + n
+            else
+                if (lo >= at .and. hi <= at - n - 1) then
+                    ps = [ps, patch(x%nodes(e)%open_lo, x%nodes(e)%close_hi, "")]
+                    return
+                end if
+                a = merge(lo + n, merge(at, lo, lo >= at), lo > at - n - 1)
+                b = merge(hi + n, merge(at - 1, hi, hi >= at), hi > at - n - 1)
+            end if
+            if (a == lo .and. b == hi) return
+            t = tag_with(x, e, "min", itoa(a))
+            ps = [ps, patch(x%nodes(e)%open_lo, x%nodes(e)%open_hi, with_attr_text(t, "max", itoa(b)))]
+        end subroutine moved_cols
+
+        function moved_names(xmltext) result(out)
+            !! workbook.xml with its defined names' references moved.
+            character(*), intent(in) :: xmltext
+            character(len=:), allocatable :: out
+            type(xml_doc_t) :: x
+            type(xml_patch_t), allocatable :: ps(:)
+            type(status_t) :: rst
+            integer :: e
+            call xml_parse(xmltext, x, rst)
+            if (.not. rst%ok()) then
+                out = xmltext
+                return
+            end if
+            allocate (ps(0))
+            do e = 1, size(x%nodes)
+                if (x%nodes(e)%kind /= XML_ELEMENT) cycle
+                if (xml_local(x, e) /= "definedName") cycle
+                if (x%nodes(e)%close_lo <= x%nodes(e)%open_hi) cycle
+                ps = [ps, patch(x%nodes(e)%open_hi + 1, x%nodes(e)%close_lo - 1, &
+                    escape(shift_formula(xml_content(x, e), "", target, rows, at, n)))]
+            end do
+            out = xml_serialize(x, ps)
+        end function moved_names
+
+        logical function gone(i)
+            !! Whether row or column i is deleted.
+            integer, intent(in) :: i
+            gone = n < 0 .and. i >= at .and. i <= at - n - 1
+        end function gone
+
+        integer function moved(i)
+            !! Row or column i after the change.
+            integer, intent(in) :: i
+            moved = i
+            if (i >= at .and. (n > 0 .or. i > at - n - 1)) moved = i + n
+        end function moved
+
+        subroutine reread()
+            type(package_t), allocatable :: pkg
+            allocate (pkg, source=d%pkg)
+            call clear(d)
+            d%pkg = pkg
+            call xlsx_load(d, st)
+        end subroutine reread
+
+        subroutine clear(e)
+            type(xlsx_t), intent(out) :: e
+        end subroutine clear
+    end subroutine xlsx_insert
+
+    function tag_with(x, e, name, value) result(t)
+        !! Element e's start tag with attribute `name` set to value.
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: e
+        character(*), intent(in) :: name, value
+        character(len=:), allocatable :: t
+        t = with_attr_text(x%text(x%nodes(e)%open_lo:x%nodes(e)%open_hi), name, value)
+    end function tag_with
+
+    function with_attr_text(tag, name, value) result(t)
+        !! A start tag's text with attribute `name` (name="...") set to value.
+        character(*), intent(in) :: tag, name, value
+        character(len=:), allocatable :: t
+        integer :: a, q1, q2
+        a = index(tag, " " // name // '="')
+        if (a == 0) then
+            ! before the closing > or />
+            q2 = len(tag)
+            if (tag(q2 - 1:q2) == "/>") q2 = q2 - 1
+            t = tag(:q2 - 1) // " " // name // '="' // value // '"' // tag(q2:)
+            return
+        end if
+        q1 = a + len(name) + 3
+        q2 = q1 + index(tag(q1:), '"') - 1
+        t = tag(:q1 - 1) // value // tag(q2:)
+    end function with_attr_text
 
     function number_text(x) result(s)
         !! A number as xlsx stores it: shortest exact digits, no padding.
