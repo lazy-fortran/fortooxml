@@ -1537,7 +1537,8 @@ contains
 
     subroutine check_nary_limits()
         !! Without m:limLoc, a sum's limits go under and over it, an
-        !! integral's beside it (Word's naryLim and intLim defaults).
+        !! integral's beside it (Word's naryLim and intLim defaults); a skewed
+        !! fraction keeps its type.
         use fortstd, only: str_to_bytes
         use fortzip, only: zip_writer_t, zip_add, zip_finish
         character(*), parameter :: NSW = 'xmlns:w="http://schemas.openxmlformats.org/' // &
@@ -1566,6 +1567,8 @@ contains
             '<m:sup/><m:e><m:r><m:t>x</m:t></m:r></m:e></m:nary><m:nary><m:sub><m:r><m:t>0</m:t></m:r>' // &
             '</m:sub><m:sup/><m:e><m:r><m:t>y</m:t></m:r></m:e></m:nary><m:r><m:rPr><m:scr m:val="double-struck"/>' // &
             '<m:nor/></m:rPr><m:t>F G</m:t></m:r></m:oMath></m:oMathPara></w:p>' // &
+            '<w:p><m:oMath><m:f><m:fPr><m:type m:val="skw"/></m:fPr><m:num><m:r><m:t>1</m:t></m:r></m:num>' // &
+            '<m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath></w:p>' // &
             '</w:body></w:document>'))
         call zip_finish(z, bytes)
         call docx_open(bytes, d, st)
@@ -1582,6 +1585,10 @@ contains
                 if (run > 0) call check(d%math%noads(run)%text_run .and. d%math%noads(run)%nucleus%text == "F G", &
                     "a run's normal text, one text run with its space")
             end associate
+        end associate
+        associate (r => d%runs(d%paras(2)%first_run))
+            call check(r%kind == RUN_MATH .and. d%math%noads(r%math)%kind == NOAD_FRAC .and. &
+                d%math%noads(r%math)%skewed, "a skewed fraction")
         end associate
     end subroutine check_nary_limits
 

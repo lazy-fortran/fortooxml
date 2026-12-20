@@ -30,7 +30,7 @@ module ooxml_math
         ! products in display equations, beside integrals and in text
         logical :: lim_auto = .false.
         logical :: hide = .false.               ! radical without degree, nary without sub/sup
-        logical :: no_bar = .false., linear = .false.   ! fractions
+        logical :: no_bar = .false., linear = .false., skewed = .false.   ! fractions
         integer :: rows = 0, cols = 0            ! M_MATRIX, M_EQARR
     end type math_node_t
 
@@ -122,6 +122,7 @@ contains
             v = prop(x, pr, "type")
             mt%nodes(k)%no_bar = v == "noBar"
             mt%nodes(k)%linear = v == "lin"
+            mt%nodes(k)%skewed = v == "skw"
         case ("sSup")
             k = new_node(mt, M_SUP)
             call arg(k, "e")
