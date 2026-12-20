@@ -57,7 +57,7 @@ module ooxml_package
 
     public :: package_open, package_open_file, package_part, package_has, package_rels
     public :: package_main, package_content_type, package_replace, package_save, resolve_target
-    public :: package_add_rel, package_add_default, package_add_override
+    public :: package_add_rel, package_add_default, package_add_override, rels_name
 
 contains
 

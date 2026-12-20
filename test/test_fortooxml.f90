@@ -44,6 +44,7 @@ program test_fortooxml
     call check_slide_effects()
     call check_slide_actions()
     call check_bevels()
+    call check_slide_ops()
     call check_slide_table()
     call check_slide_media()
     call check_slide_edits()
@@ -2107,6 +2108,83 @@ contains
         call check(d%shapes(text)%appear == 0 .and. all(d%paras(q)%appear == [2, 3, 3]), &
             "paragraphs shown by their ranges")
     end subroutine check_slide_builds
+
+    subroutine check_slide_ops()
+        !! Three slides with a layout: the third moved first, the old first
+        !! deleted, a slide duplicated and a new one added on the layout.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d
+        type(status_t) :: st
+        integer :: k
+        character(len=8) :: names(3) = [character(8) :: "one", "two", "three"]
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/><Relationship Id="rId3" Type="' // RELS // &
+            'slide" Target="slides/slide2.xml"/><Relationship Id="rId4" Type="' // RELS // &
+            'slide" Target="slides/slide3.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId3"/><p:sldId id="258" r:id="rId4"/>' // &
+            '</p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slideLayouts/slideLayout1.xml", str_to_bytes('<p:sldLayout ' // NSP // '><p:cSld>' // &
+            '<p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/>' // &
+            '</p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="914400"/></a:xfrm>' // &
+            '</p:spPr></p:sp></p:spTree></p:cSld></p:sldLayout>'))
+        do k = 1, 3
+            call zip_add(z, "ppt/slides/slide" // achar(48 + k) // ".xml", str_to_bytes('<p:sld ' // NSP // &
+                '><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="T"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>' // &
+                '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm></p:spPr><p:txBody>' // &
+                '<a:bodyPr/><a:p><a:r><a:t>' // trim(names(k)) // '</a:t></a:r></a:p></p:txBody></p:sp>' // &
+                '</p:spTree></p:cSld></p:sld>'))
+            call zip_add(z, "ppt/slides/_rels/slide" // achar(48 + k) // ".xml.rels", str_to_bytes(PKG // &
+                '<Relationship Id="rId1" Type="' // RELS // 'slideLayout" Target="../slideLayouts/slideLayout1.xml"/>' // &
+                '</Relationships>'))
+        end do
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        call check(st%ok() .and. size(d%slides) == 3, "three slides")
+        if (.not. st%ok()) return
+        call pptx_slide_move(d, 3, 1, st)
+        call check(st%ok() .and. first_text(d, 1) == "three" .and. first_text(d, 2) == "one", "the third slide first")
+        call pptx_slide_delete(d, 2, st)
+        call check(st%ok() .and. size(d%slides) == 2 .and. first_text(d, 2) == "two", "the old first deleted")
+        call pptx_slide_duplicate(d, 1, st)
+        call check(st%ok() .and. size(d%slides) == 3 .and. first_text(d, 2) == "three" .and. first_text(d, 3) == "two", &
+            "the first slide duplicated after it")
+        call pptx_slide_new(d, 3, st)
+        call check(st%ok() .and. size(d%slides) == 4, "a new slide at the end")
+        if (size(d%slides) == 4) call check(size(d%slides(4)%shapes) == 1, "with the layout's title placeholder")
+    end subroutine check_slide_ops
+
+    function first_text(d, k) result(t)
+        !! The first run's text of slide k's first shape.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k
+        character(len=:), allocatable :: t
+        integer :: q
+        t = ""
+        if (k > size(d%slides)) return
+        if (size(d%slides(k)%shapes) == 0) return
+        associate (sh => d%shapes(d%slides(k)%shapes(1)))
+            if (.not. allocated(sh%blocks)) return
+            if (size(sh%blocks) == 0) return
+            q = d%blocks(sh%blocks(1))%index
+            t = d%runs(d%paras(q)%first_run)%text
+        end associate
+    end function first_text
 
     subroutine check_bevels()
         !! A shape bevelled at an angle 5 points wide, and a picture with
