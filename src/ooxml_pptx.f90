@@ -312,6 +312,9 @@ contains
         if (.not. st%ok()) return
         root = d%parts(pres)%xml%root
         d%compat = 15
+        ! PowerPoint adds a paragraph's space before to the one after the
+        ! paragraph above it (measured), where Word keeps the larger
+        d%para_space_max = .false.
         c = child(d, pres, root, "sldSz")
         if (c > 0) then
             d%slide_w = int(num(xml_attr(d%parts(pres)%xml, c, "cx")), int64)
@@ -3247,6 +3250,12 @@ contains
             end do
             if (e <= 0) return
             display = xml_local(d%parts(k)%xml, e) == "oMathPara"
+            ! an equation alone in a paragraph without a bullet or an
+            ! alignment of its own stands centred, in its inline style
+            ! (PowerPoint, measured)
+            if (.not. display .and. .not. words_beside(p) .and. .not. (lv%bullet .and. .not. lv%no_bullet)) then
+                if (len(at(d, k, child(d, k, p, "pPr"), "algn")) == 0) d%paras(para)%pp%align = ALIGN_CENTER
+            end if
             ! the first a:rPr inside the equation
             q = lv%rp
             rpr = 0
@@ -3269,7 +3278,7 @@ contains
                 if (xml_has_attr(d%parts(k)%xml, rpr, "sz")) q%size = max(2, nint(q%size * s%font_scale))
             end if
             om = e
-            if (display) om = d%parts(k)%xml%nodes(e)%first
+            if (xml_local(d%parts(k)%xml, e) == "oMathPara") om = d%parts(k)%xml%nodes(e)%first
             do while (om > 0)
                 if (d%parts(k)%xml%nodes(om)%kind == XML_ELEMENT .and. &
                     xml_local(d%parts(k)%xml, om) == "oMath") then
@@ -3280,10 +3289,27 @@ contains
                     d%runs(r)%part = k
                     d%runs(r)%node = om
                 end if
-                if (.not. display) exit
+                if (xml_local(d%parts(k)%xml, e) /= "oMathPara") exit
                 om = d%parts(k)%xml%nodes(om)%next
             end do
         end subroutine slide_math
+
+        logical function words_beside(p)
+            !! Whether paragraph p has text other than blanks in runs or
+            !! fields, beside its equations.
+            integer, intent(in) :: p
+            integer :: e
+            words_beside = .false.
+            e = d%parts(k)%xml%nodes(p)%first
+            do while (e > 0)
+                if (d%parts(k)%xml%nodes(e)%kind == XML_ELEMENT) then
+                    if (xml_local(d%parts(k)%xml, e) == "r" .or. xml_local(d%parts(k)%xml, e) == "fld") then
+                        if (len_trim(xml_content(d%parts(k)%xml, child(d, k, e, "t"))) > 0) words_beside = .true.
+                    end if
+                end if
+                e = d%parts(k)%xml%nodes(e)%next
+            end do
+        end function words_beside
 
         logical function has_text(p)
             integer, intent(in) :: p
