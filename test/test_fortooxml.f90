@@ -42,6 +42,7 @@ program test_fortooxml
     call check_slide_numbers()
     call check_slide_builds()
     call check_slide_effects()
+    call check_slide_actions()
     call check_slide_table()
     call check_slide_media()
     call check_slide_edits()
@@ -2089,6 +2090,59 @@ contains
         call check(d%shapes(text)%appear == 0 .and. all(d%paras(q)%appear == [2, 3, 3]), &
             "paragraphs shown by their ranges")
     end subroutine check_slide_builds
+
+    subroutine check_slide_actions()
+        !! Clicks in a slide show: a shape that jumps to the second slide,
+        !! one that ends the show, and a run linked to a web address.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d
+        type(status_t) :: st
+        integer :: q
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/><Relationship Id="rId3" Type="' // RELS // &
+            'slide" Target="slides/slide2.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId3"/></p:sldIdLst><p:sldSz cx="9144000" ' // &
+            'cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/_rels/slide1.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
+            'Type="' // RELS // 'slide" Target="slide2.xml"/><Relationship Id="rId2" Type="' // RELS // &
+            'hyperlink" Target="https://example.org/" TargetMode="External"/></Relationships>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Jump"><a:hlinkClick r:id="rId1" action="ppaction://' // &
+            'hlinksldjump"/></p:cNvPr><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/>' // &
+            '<a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr ' // &
+            'val="FF0000"/></a:solidFill></p:spPr></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="End">' // &
+            '<a:hlinkClick r:id="" action="ppaction://hlinkshowjump?jump=endshow"/></p:cNvPr><p:cNvSpPr/>' // &
+            '<p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="914400"/><a:ext cx="914400" cy="914400"/>' // &
+            '</a:xfrm><a:prstGeom prst="rect"/></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr>' // &
+            '<a:hlinkClick r:id="rId2"/></a:rPr><a:t>web</a:t></a:r></a:p></p:txBody></p:sp></p:spTree>' // &
+            '</p:cSld></p:sld>'))
+        call zip_add(z, "ppt/slides/slide2.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree/>' // &
+            '</p:cSld></p:sld>'))
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        call check(st%ok(), "a slide with actions opens")
+        if (.not. st%ok()) return
+        call check(d%shapes(d%slides(1)%shapes(1))%action == "slide:2", "a shape that jumps to the second slide")
+        call check(d%shapes(d%slides(1)%shapes(2))%action == "end", "a shape that ends the show")
+        q = d%blocks(d%shapes(d%slides(1)%shapes(2))%blocks(1))%index
+        call check(d%runs(d%paras(q)%first_run)%link == "url:https://example.org/", "a run linked to a web address")
+    end subroutine check_slide_actions
 
     subroutine check_slide_effects()
         !! A slide pushed in upwards that goes on by itself after three

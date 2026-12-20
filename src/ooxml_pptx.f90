@@ -343,7 +343,30 @@ contains
             end if
             k = d%parts(pres)%xml%nodes(k)%next
         end do
+        call resolve_jumps()
         st = status_t()
+    contains
+        subroutine resolve_jumps()
+            !! Jumps to a slide's part as jumps to its number.
+            integer :: j
+            do j = 1, d%n_shapes
+                if (index(d%shapes(j)%action, "part:") == 1) d%shapes(j)%action = jump(trim(d%shapes(j)%action(6:)))
+            end do
+            do j = 1, d%n_runs
+                if (.not. allocated(d%runs(j)%link)) cycle
+                if (index(d%runs(j)%link, "part:") == 1) d%runs(j)%link = jump(d%runs(j)%link(6:))
+            end do
+        end subroutine resolve_jumps
+
+        function jump(name) result(a)
+            character(*), intent(in) :: name
+            character(len=:), allocatable :: a
+            integer :: j
+            a = ""
+            do j = 1, size(d%slide_part)
+                if (d%parts(d%slide_part(j))%name == name) a = "slide:" // itoa(j)
+            end do
+        end function jump
     end subroutine pptx_load
 
     ! --- parts ---------------------------------------------------------------
@@ -1798,12 +1821,14 @@ contains
         end function lower
     end function auto_label
 
-    subroutine nv_props(d, k, sp, id, name)
-        !! The id and name of shape element sp (its p:cNvPr).
+    subroutine nv_props(d, k, sp, id, name, action)
+        !! The id and name of shape element sp (its p:cNvPr), and what a
+        !! click on it does in a slide show.
         type(pptx_t), intent(in) :: d
         integer, intent(in) :: k, sp
         integer, intent(inout) :: id
         character(*), intent(inout) :: name
+        character(*), intent(inout), optional :: action
         integer :: nv, c
         nv = d%parts(k)%xml%nodes(sp)%first
         do while (nv > 0)
@@ -1817,7 +1842,33 @@ contains
         if (c <= 0) return
         id = nint(num(at(d, k, c, "id")))
         name = at(d, k, c, "name")
+        if (present(action)) then
+            if (child(d, k, c, "hlinkClick") > 0) action = click_action(d, k, child(d, k, c, "hlinkClick"))
+        end if
     end subroutine nv_props
+
+    function click_action(d, k, h) result(action)
+        !! What a:hlinkClick h of part k does in a slide show: next,
+        !! previous, first, last, end, part:NAME (a slide, resolved to
+        !! slide:N once all are read), url:ADDRESS, or nothing.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, h
+        character(len=:), allocatable :: action, act, id
+        act = at(d, k, h, "action")
+        id = at(d, k, h, "r:id")
+        action = ""
+        if (index(act, "ppaction://hlinkshowjump") == 1) then
+            if (index(act, "nextslide") > 0) action = "next"
+            if (index(act, "previousslide") > 0 .or. index(act, "lastslideviewed") > 0) action = "previous"
+            if (index(act, "firstslide") > 0) action = "first"
+            if (index(act, "lastslide") > 0 .and. index(act, "lastslideviewed") == 0) action = "last"
+            if (index(act, "endshow") > 0) action = "end"
+        else if (act == "ppaction://hlinksldjump") then
+            if (len(id) > 0) action = "part:" // target(d, k, id)
+        else if (len(act) == 0 .and. len(id) > 0) then
+            action = "url:" // target(d, k, id)
+        end if
+    end function click_action
 
     integer function subtree_end(d, k, x) result(e)
         !! The last node of element x's subtree: nodes are numbered in
@@ -2338,7 +2389,7 @@ contains
         s%table = t
         allocate (s%blocks(0))
         call doc_add_block(d, BLOCK_TABLE, t, s%blocks)
-        call nv_props(d, k, gf, s%id, s%name)
+        call nv_props(d, k, gf, s%id, s%name, s%action)
         sh = doc_add_shape(d, s)
     contains
         subroutine read_cell(r, col)
@@ -2579,7 +2630,7 @@ contains
         grown(size(grown)) = chart
         call move_alloc(grown, d%charts)
         s%chart = size(d%charts)
-        call nv_props(d, k, gf, s%id, s%name)
+        call nv_props(d, k, gf, s%id, s%name, s%action)
         sh = doc_add_shape(d, s)
     end function chart_frame
 
@@ -2865,7 +2916,7 @@ contains
             if (.not. allocated(s%blocks)) return
             if (size(s%blocks) == 0) return
         end if
-        call nv_props(d, k, sp, s%id, s%name)
+        call nv_props(d, k, sp, s%id, s%name, s%action)
         ! a connector's glued ends
         if (xml_local(d%parts(k)%xml, sp) == "cxnSp") then
             f = path(d, k, sp, [character(10) :: "nvCxnSpPr", "cNvCxnSpPr", "stCxn"])
@@ -2970,7 +3021,7 @@ contains
         integer, intent(in) :: k, tx
         type(style9_t), intent(in) :: st9
         type(shape_t), intent(inout) :: s
-        integer :: p, ppr, lvn, c, r, para, e
+        integer :: p, ppr, lvn, c, r, para, e, first_run
         type(level_t) :: lv
         type(rprops_t) :: rp, mark
         character(len=:), allocatable :: text
@@ -3070,12 +3121,20 @@ contains
                                     if (at(d, k, c, "type") == "slidenum") text = itoa(d%slide_number)
                                 end if
                                 call note_font(d, trim(rp%font))
+                                first_run = d%n_runs + 1
                                 if (scan(text, achar(9) // achar(10) // achar(11) // achar(13)) == 0) then
                                     r = doc_add_run(d, RUN_TEXT, text, rp)
                                     d%runs(r)%part = k
                                     d%runs(r)%node = c
                                 else
                                     call text_runs(text, rp)
+                                end if
+                                ! a hyperlink's action on a click in a slide show
+                                e = path(d, k, c, [character(12) :: "rPr", "hlinkClick"])
+                                if (e > 0) then
+                                    do r = first_run, d%n_runs
+                                        d%runs(r)%link = click_action(d, k, e)
+                                    end do
                                 end if
                             case ("br")
                                 ! the break's own size sets its line's height
