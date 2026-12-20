@@ -2521,7 +2521,8 @@ contains
                         if (lv%bullet_pts > 0) d%paras(para)%label_rp%size = lv%bullet_pts
                         if (len_trim(lv%auto_scheme) == 0 .and. len_trim(lv%bullet_font) > 0 .and. &
                             lv%bullet_font(1:1) /= "+") d%paras(para)%label_rp%font = lv%bullet_font
-                        d%paras(para)%label_suffix = "tab"
+                        ! the text at the left margin, or right after a bullet that reaches past it
+                        d%paras(para)%label_suffix = "margin"
                     end if
                     c = d%parts(k)%xml%nodes(p)%first
                     do while (c > 0)
