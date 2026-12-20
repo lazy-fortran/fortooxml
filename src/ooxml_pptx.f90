@@ -579,16 +579,18 @@ contains
     ! --- theme ---------------------------------------------------------------
 
     subroutine read_theme(d, master)
-        !! The fonts and colours of the master's theme, once.
+        !! The fonts and colours of the master's theme (its own colour
+        !! scheme, not the extra ones it offers), read again when a slide's
+        !! master has another theme than the slide before.
         type(pptx_t), intent(inout) :: d
         integer, intent(in) :: master
-        integer :: t, k, j, slot
+        integer :: t, k, j, slot, up
         type(status_t) :: st
         character(*), parameter :: SLOTS(12) = [character(8) :: "dk1", "lt1", "dk2", "lt2", "accent1", &
             "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"]
-        if (d%theme_part > 0) return
         t = part_of(d, target(d, master, "", REL_THEME), st)
         if (.not. st%ok() .or. t == 0) return
+        if (t == d%theme_part) return
         d%theme_part = t
         do k = 1, size(d%parts(t)%xml%nodes)
             if (d%parts(t)%xml%nodes(k)%kind /= XML_ELEMENT) cycle
@@ -601,6 +603,11 @@ contains
                 end select
             case ("srgbClr", "sysClr")
                 slot = 0
+                ! only the scheme of themeElements, not those of extraClrSchemeLst
+                up = d%parts(t)%xml%nodes(d%parts(t)%xml%nodes(k)%parent)%parent
+                if (up > 0) up = d%parts(t)%xml%nodes(up)%parent
+                if (up <= 0) cycle
+                if (xml_local(d%parts(t)%xml, up) /= "themeElements") cycle
                 do j = 1, 12
                     if (xml_local(d%parts(t)%xml, d%parts(t)%xml%nodes(k)%parent) == trim(SLOTS(j))) slot = j
                 end do

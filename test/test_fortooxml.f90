@@ -1945,6 +1945,13 @@ contains
             '</p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Date"/><p:cNvSpPr/><p:nvPr>' // &
             '<p:ph type="dt" idx="2"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr anchor="ctr"/><a:p/>' // &
             '</p:txBody></p:sp></p:spTree></p:cSld></p:sldMaster>'))
+        call zip_add(z, "ppt/slideMasters/_rels/slideMaster1.xml.rels", str_to_bytes(PKG // '<Relationship ' // &
+            'Id="rId1" Type="' // RELS // 'theme" Target="../theme/theme1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/theme/theme1.xml", str_to_bytes('<a:theme xmlns:a="http://schemas.openxmlformats.' // &
+            'org/drawingml/2006/main"><a:themeElements><a:clrScheme name="t"><a:accent1><a:srgbClr ' // &
+            'val="112233"/></a:accent1></a:clrScheme></a:themeElements><a:extraClrSchemeLst><a:extraClrScheme>' // &
+            '<a:clrScheme name="x"><a:accent1><a:srgbClr val="445566"/></a:accent1></a:clrScheme>' // &
+            '</a:extraClrScheme></a:extraClrSchemeLst></a:theme>'))
         call zip_add(z, "ppt/slideLayouts/slideLayout1.xml", str_to_bytes('<p:sldLayout ' // NSP // '><p:cSld>' // &
             '<p:spTree>' // TREE // '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Low"/><p:cNvSpPr/><p:nvPr><p:ph ' // &
             'type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr anchor="b"/><a:p/></p:txBody>' // &
@@ -2003,6 +2010,7 @@ contains
         call check(d%shapes(sh)%text_turn == 270 .and. d%shapes(sh)%columns == 2 .and. &
             d%shapes(sh)%column_gap == 91440, "text turned counterclockwise in two columns")
         call check(d%slides(1)%transition == "fade" .and. d%slides(1)%transition_ms == 1000, "a slow fade")
+        call check(d%theme_colors(5) == int(z'112233'), "the theme's own accent, not an extra scheme's")
         call check(size(d%slides(1)%notes) == 1, "the slide's notes")
         if (size(d%slides(1)%notes) == 1) then
             q = d%blocks(d%slides(1)%notes(1))%index
