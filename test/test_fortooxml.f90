@@ -30,6 +30,7 @@ program test_fortooxml
     call check_inner_edits()
     call check_written()
     call check_format()
+    call check_page_setup_defaults()
     call check_track()
     call check_tables_pictures()
     call check_binding()
@@ -1231,6 +1232,33 @@ contains
             call check(run("cd " // dir // " && soffice --headless --convert-to txt formatted.docx > /dev/null " // &
                 "2>&1 && grep -q 'The field is strong' formatted.txt"), "LibreOffice opens the formatted document")
     end subroutine check_format
+
+    subroutine check_page_setup_defaults()
+        !! A section that leaves its page to the defaults (A4, 1 inch margins)
+        !! turned across: the margins it never wrote stay 1 inch.
+        type(package_t) :: pkg
+        type(docx_t) :: d
+        type(status_t) :: st
+        character(len=:), allocatable :: text
+        integer :: a, b
+        call package_open(sample(), pkg, st)
+        call package_part(pkg, "word/document.xml", text, st)
+        a = index(text, "<w:sectPr")
+        b = index(text, "</w:sectPr>", back=.true.)
+        if (a == 0 .or. b == 0) return
+        call package_replace(pkg, "word/document.xml", text(1:a - 1) // "<w:sectPr/>" // text(b + 11:))
+        call package_save(pkg, dir // "/bare_section.docx", st)
+        call docx_open_file(dir // "/bare_section.docx", d, st)
+        call check(st%ok(), "a document with a bare section opens")
+        call d%page_setup(841.9, 595.3, [-1.0, -1.0, -1.0, -1.0], st)
+        call check(st%ok() .and. size(d%sections) > 0, "its pages set up")
+        if (size(d%sections) > 0) then
+            associate (sec => d%sections(size(d%sections)))
+                call check(sec%page_w == 16838 .and. sec%left == 1440 .and. sec%top == 1440, &
+                    "turned across with the default margins kept")
+            end associate
+        end if
+    end subroutine check_page_setup_defaults
 
     subroutine check_track()
         !! Typing and deleting as tracked changes, deleting one's own
