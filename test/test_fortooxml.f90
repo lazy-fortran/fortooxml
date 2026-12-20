@@ -3071,6 +3071,28 @@ contains
                 s%cells(find_cell(s, 1, 4))%kind == CELL_NUMBER .and. s%cells(find_cell(s, 1, 4))%value == 84d0, &
                 "D1 keeps its formula and shows 84")
         end associate
+        ! a row inserted above: the cells and the formula's reference move down
+        call xlsx_insert(d, 1, .true., 1, 1, st)
+        call check(st%ok(), "a row inserted")
+        associate (s => d%sheets(1))
+            call check(find_cell(s, 2, 1) > 0 .and. find_cell(s, 2, 4) > 0, "A1 and D1 now in the second row")
+            if (find_cell(s, 2, 4) > 0) call check(s%cells(find_cell(s, 2, 4))%formula == "A2*2", &
+                "the formula follows its cell: " // s%cells(find_cell(s, 2, 4))%formula)
+        end associate
+        ! column C deleted: D2 moves to C2, its formula still reads A2
+        call xlsx_insert(d, 1, .false., 3, -1, st)
+        associate (s => d%sheets(1))
+            call check(find_cell(s, 2, 3) > 0, "D2 now C2")
+            if (find_cell(s, 2, 3) > 0) call check(s%cells(find_cell(s, 2, 3))%formula == "A2*2", &
+                "a reference before the deleted column unchanged")
+        end associate
+        ! the row deleted again
+        call xlsx_insert(d, 1, .true., 1, -1, st)
+        associate (s => d%sheets(1))
+            call check(find_cell(s, 1, 1) > 0 .and. find_cell(s, 1, 3) > 0, "back in the first row")
+            if (find_cell(s, 1, 3) > 0) call check(s%cells(find_cell(s, 1, 3))%formula == "A1*2", &
+                "the formula back at A1")
+        end associate
         call xlsx_save(d, "/tmp/fortooxml-edited.xlsx", st)
         call check(st%ok(), "the edited workbook saves")
         call xlsx_open_file("/tmp/fortooxml-edited.xlsx", d, st)
