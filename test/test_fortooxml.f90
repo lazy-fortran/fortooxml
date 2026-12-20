@@ -43,6 +43,7 @@ program test_fortooxml
     call check_slide_builds()
     call check_slide_effects()
     call check_slide_actions()
+    call check_bevels()
     call check_slide_table()
     call check_slide_media()
     call check_slide_edits()
@@ -2090,6 +2091,51 @@ contains
         call check(d%shapes(text)%appear == 0 .and. all(d%paras(q)%appear == [2, 3, 3]), &
             "paragraphs shown by their ranges")
     end subroutine check_slide_builds
+
+    subroutine check_bevels()
+        !! A shape bevelled at an angle 5 points wide, and a picture with
+        !! the default bevel.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d
+        type(status_t) :: st
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/_rels/slide1.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
+            'Type="' // RELS // 'image" Target="../media/a.png"/></Relationships>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>' // &
+            '<a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/>' // &
+            '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:sp3d><a:bevelT w="63500" prst="angle"/>' // &
+            '</a:sp3d></p:spPr></p:sp><p:pic><p:nvPicPr><p:cNvPr id="3" name="Pic"/><p:cNvPicPr/><p:nvPr/>' // &
+            '</p:nvPicPr><p:blipFill><a:blip r:embed="rId1"/></p:blipFill><p:spPr><a:xfrm><a:off x="0" ' // &
+            'y="914400"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="ellipse"/><a:sp3d>' // &
+            '<a:bevelT/></a:sp3d></p:spPr></p:pic></p:spTree></p:cSld></p:sld>'))
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        call check(st%ok(), "a slide with bevels opens")
+        if (.not. st%ok()) return
+        call check(d%shapes(d%slides(1)%shapes(1))%bevel == "angle" .and. &
+            d%shapes(d%slides(1)%shapes(1))%bevel_w == 63500, "a shape bevelled at an angle 5 points wide")
+        call check(d%shapes(d%slides(1)%shapes(2))%bevel == "circle" .and. &
+            d%shapes(d%slides(1)%shapes(2))%bevel_w == 76200, "a picture with the default bevel")
+    end subroutine check_bevels
 
     subroutine check_slide_actions()
         !! Clicks in a slide show: a shape that jumps to the second slide,

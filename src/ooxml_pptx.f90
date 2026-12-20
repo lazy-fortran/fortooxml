@@ -1481,6 +1481,43 @@ contains
         end do
     end subroutine style_effects
 
+    subroutine bevel_of(d, k, b, s)
+        !! A top bevel element b: its kind (circle unless given) and width
+        !! (6 points unless given).
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, b
+        type(shape_t), intent(inout) :: s
+        s%bevel = "circle"
+        if (len(at(d, k, b, "prst")) > 0) s%bevel = at(d, k, b, "prst")
+        s%bevel_w = 76200
+        if (xml_has_attr(d%parts(k)%xml, b, "w")) s%bevel_w = int(num(at(d, k, b, "w")), int64)
+    end subroutine bevel_of
+
+    subroutine style_bevel(d, n, s)
+        !! The top bevel of the n-th effect style of the theme.
+        type(pptx_t), intent(in) :: d
+        integer, intent(in) :: n
+        type(shape_t), intent(inout) :: s
+        integer :: t, lst, e, j, b
+        t = d%theme_part
+        if (t <= 0 .or. n <= 0) return
+        lst = path(d, t, d%parts(t)%xml%root, [character(14) :: "themeElements", "fmtScheme", "effectStyleLst"])
+        if (lst <= 0) return
+        e = d%parts(t)%xml%nodes(lst)%first
+        j = 0
+        do while (e > 0)
+            if (d%parts(t)%xml%nodes(e)%kind == XML_ELEMENT) then
+                j = j + 1
+                if (j == n) then
+                    b = path(d, t, e, [character(8) :: "sp3d", "bevelT"])
+                    if (b > 0) call bevel_of(d, t, b, s)
+                    return
+                end if
+            end if
+            e = d%parts(t)%xml%nodes(e)%next
+        end do
+    end subroutine style_bevel
+
     subroutine effects_of(d, k, lst, ph, s)
         !! Effect list `lst` of part k on s: its outer shadow, glow, soft
         !! edges and reflection; a theme style's phClr is ph (-1 none).
@@ -2833,6 +2870,14 @@ contains
         else
             f = path(d, k, sp, [character(9) :: "style", "effectRef"])
             if (f > 0) call style_effects(d, int(num(at(d, k, f, "idx"))), color_of(d, k, f), s)
+        end if
+        ! its bevel: its own, else its effect style's
+        f = path(d, k, spr, [character(8) :: "sp3d", "bevelT"])
+        if (f > 0) then
+            call bevel_of(d, k, f, s)
+        else if (child(d, k, spr, "sp3d") == 0) then
+            f = path(d, k, sp, [character(9) :: "style", "effectRef"])
+            if (f > 0) call style_bevel(d, int(num(at(d, k, f, "idx"))), s)
         end if
         s%line = -1
         ln = child(d, k, spr, "ln")
