@@ -3185,7 +3185,7 @@ contains
             'sheetId="1" r:id="rId1"/></sheets></workbook>'))
         call zip_add(z, "xl/sharedStrings.xml", str_to_bytes('<sst ' // NSS // '><si><t>Total</t></si></sst>'))
         call zip_add(z, "xl/styles.xml", str_to_bytes('<styleSheet ' // NSS // '><fonts><font><sz val="11"/>' // &
-            '<name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills>' // &
+            '<b val="false"/><u val="none"/><strike val="0"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills>' // &
             '<fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>' // &
             '</fills><borders><border/></borders><cellXfs><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>' // &
             '<xf numFmtId="4" fontId="1" fillId="0" borderId="0"/></cellXfs></styleSheet>'))
@@ -3217,6 +3217,14 @@ contains
         associate (s => d%sheets(1))
             call check(s%name == "Data" .and. s%n_cells == 3, "its name and three cells, one an empty inline string")
             call check(s%cells(1)%kind == CELL_STRING .and. s%cells(1)%text == "Total", "a shared string")
+            if (s%cells(1)%style >= 1 .and. s%cells(1)%style <= size(d%cell_styles)) then
+                associate (f => d%cell_styles(s%cells(1)%style)%font)
+                    call check(f%strike == 0 .and. f%underline /= 1 .and. f%bold == 0, &
+                        "strike, underline and bold switched off by their val")
+                end associate
+            else
+                call check(.false., "the shared string's style")
+            end if
             call check(s%cells(2)%kind == CELL_NUMBER .and. s%cells(2)%text == "1,234.50" .and. &
                 d%cell_styles(s%cells(2)%style)%font%bold == 1, "a bold number with thousands and two decimals")
             ! a width of 20 with a 7 px digit: 140 px, 105 pt on screen; the
