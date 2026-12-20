@@ -3170,11 +3170,18 @@ contains
         call zip_add(z, "xl/styles.xml", str_to_bytes('<styleSheet ' // NSS // '><fonts><font><sz val="10"/>' // &
             '<name val="Arial"/></font></fonts><cellXfs><xf numFmtId="0" fontId="0"/></cellXfs></styleSheet>'))
         call zip_add(z, "xl/worksheets/sheet1.xml", str_to_bytes('<worksheet ' // NSS // '><sheetData><row r="1">' // &
-            '<c r="A1"><v>1</v></c></row></sheetData></worksheet>'))
+            '<c r="A1"><v>1</v></c><c r="B1"><v>0.1</v></c><c r="C1"><v>2153.2142857142858</v></c>' // &
+            '<c r="D1"><v>-1.5E-3</v></c></row></sheetData><pageMargins left="0.7" right="0.7" ' // &
+            'top="0.78740157499999996" bottom="0.75" header="0.3" footer="0.3"/></worksheet>'))
         call zip_finish(z, bytes)
         call xlsx_open(bytes, d, st)
         call check(st%ok() .and. size(d%sheets) == 1, "an Arial workbook opens")
         if (size(d%sheets) /= 1) return
+        ! numbers read exactly as Fortran reads them, margins in points
+        call check(d%sheets(1)%cells(2)%value == 0.1d0 .and. d%sheets(1)%cells(3)%value == 2153.2142857142858d0 &
+            .and. d%sheets(1)%cells(4)%value == -1.5d-3, "cell numbers read to the last bit")
+        call check(abs(d%sheets(1)%margins(1) - 50.4) < 1.0e-3 .and. abs(d%sheets(1)%margins(3) - 56.6929) < 1.0e-3, &
+            "page margins in points")
         call check(abs(d%sheets(1)%default_width - 48.0 * 46.0 * 0.12 / 5.25) < 1.0e-3, &
             "Arial 10's columns print 5.1 % wider")
     end subroutine check_arial_width

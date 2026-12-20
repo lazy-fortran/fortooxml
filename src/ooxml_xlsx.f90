@@ -170,12 +170,84 @@ contains
     end function next_el
 
     real(dp) function num(s) result(v)
+        !! A number of the file's XML (0 where it is none), read by hand: a
+        !! list-directed READ came back 0 now and then in the Windows build.
+        !! Up to 18 digits are kept and scaled once by a power of ten, which
+        !! rounds correctly for the usual 15 to 17 significant digits.
         character(*), intent(in) :: s
-        integer :: ios
+        integer :: k, n, e, esign, digits, scale
+        integer(int64) :: mantissa
+        real(dp) :: sign
         v = 0
-        if (len_trim(s) == 0) return
-        read (s, *, iostat=ios) v
-        if (ios /= 0) v = 0
+        n = len_trim(s)
+        k = 1
+        do while (k <= n)
+            if (s(k:k) /= " ") exit
+            k = k + 1
+        end do
+        if (k > n) return
+        sign = 1
+        if (s(k:k) == "-" .or. s(k:k) == "+") then
+            if (s(k:k) == "-") sign = -1
+            k = k + 1
+        end if
+        mantissa = 0
+        digits = 0
+        scale = 0
+        call take_digits(.false.)
+        if (k <= n) then
+            if (s(k:k) == ".") then
+                k = k + 1
+                call take_digits(.true.)
+            end if
+        end if
+        if (digits == 0) return
+        if (k <= n) then
+            if (s(k:k) == "e" .or. s(k:k) == "E") then
+                k = k + 1
+                esign = 1
+                if (k <= n) then
+                    if (s(k:k) == "-" .or. s(k:k) == "+") then
+                        if (s(k:k) == "-") esign = -1
+                        k = k + 1
+                    end if
+                end if
+                e = 0
+                do while (k <= n)
+                    if (s(k:k) < "0" .or. s(k:k) > "9") exit
+                    if (e < 100000) e = 10 * e + (iachar(s(k:k)) - 48)
+                    k = k + 1
+                end do
+                scale = scale + esign * e
+            end if
+        end if
+        if (k <= n) return
+        v = real(mantissa, dp)
+        if (scale < 0) then
+            if (scale >= -22) then
+                v = v / 10.0_dp**(-scale)
+            else
+                v = v / 10.0_dp**22 / 10.0_dp**(-scale - 22)
+            end if
+        else if (scale > 0) then
+            v = v * 10.0_dp**scale
+        end if
+        v = sign * v
+    contains
+        subroutine take_digits(after_point)
+            logical, intent(in) :: after_point
+            do while (k <= n)
+                if (s(k:k) < "0" .or. s(k:k) > "9") exit
+                if (mantissa < 100000000000000000_int64) then
+                    mantissa = 10 * mantissa + (iachar(s(k:k)) - 48)
+                    if (after_point) scale = scale - 1
+                else if (.not. after_point) then
+                    scale = scale + 1
+                end if
+                digits = digits + 1
+                k = k + 1
+            end do
+        end subroutine take_digits
     end function num
 
     function rel_of(rels, rtype) result(t)
