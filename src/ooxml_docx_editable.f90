@@ -8,7 +8,7 @@ submodule (ooxml_docx) ooxml_docx_editable
     use fortstd, only: STD_ERR_ARGUMENT, to_lower
     use ooxml_edit, only: docx_insert, docx_delete, docx_split, docx_format, docx_para_style, docx_para_prop, &
         docx_list, docx_review, docx_insert_picture, docx_insert_table, docx_insert_row, docx_delete_row, &
-        docx_save, docx_restore
+        docx_save, docx_restore, docx_page_setup
     use ooxml_props, only: LINE_EXACT, LINE_AT_LEAST, ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT, ALIGN_BOTH
     implicit none
 
@@ -244,6 +244,13 @@ contains
         type(status_t), intent(out) :: st
         call docx_delete_row(d, para, st)
     end subroutine docx_e_delete_row
+
+    module subroutine docx_e_page_setup(d, width, height, margins, st)
+        class(docx_t), intent(inout) :: d
+        real, intent(in) :: width, height, margins(4)
+        type(status_t), intent(out) :: st
+        call docx_page_setup(d, width, height, margins, st)
+    end subroutine docx_e_page_setup
 
     module subroutine docx_e_save(d, path, st)
         class(docx_t), intent(in) :: d

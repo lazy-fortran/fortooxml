@@ -1207,6 +1207,22 @@ contains
         call check(st%ok() .and. d%n_tables == n_tables + 1, "a table inserted")
         if (d%n_tables == n_tables + 1) call check(size(d%tables(n_tables + 1)%rows) == 2 .and. &
             size(d%tables(n_tables + 1)%rows(1)%cells) == 3, "of 2 rows and 3 columns")
+        ! A4 across, the margins kept; then 1 inch margins, the size kept
+        call d%page_setup(841.9, 595.3, [-1.0, -1.0, -1.0, -1.0], st)
+        call check(st%ok() .and. size(d%sections) > 0, "the pages set up")
+        if (size(d%sections) > 0) then
+            associate (sec => d%sections(size(d%sections)))
+                call check(sec%page_w == 16838 .and. sec%page_h == 11906, "A4 landscape: 16838 by 11906 twips")
+            end associate
+        end if
+        call check(index(d%parts(1)%xml%text, 'w:orient="landscape"') > 0, "marked landscape")
+        call d%page_setup(-1.0, -1.0, [72.0, 72.0, 72.0, 72.0], st)
+        if (size(d%sections) > 0) then
+            associate (sec => d%sections(size(d%sections)))
+                call check(st%ok() .and. sec%page_w == 16838 .and. sec%top == 1440 .and. sec%left == 1440 .and. &
+                    sec%bottom == 1440 .and. sec%right == 1440, "1 inch margins on the same page")
+            end associate
+        end if
         call docx_insert(d, edit_place_t(k, first, 0), "a" // achar(12) // "b", st)
         call check(st%ok() .and. any(d%runs(d%paras(k)%first_run:d%paras(k)%first_run + d%paras(k)%n_runs - 1)%kind &
             == RUN_PAGE_BREAK), "a page break typed")

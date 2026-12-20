@@ -129,6 +129,7 @@ module ooxml_docx
         procedure :: insert_table => docx_e_insert_table
         procedure :: insert_row => docx_e_insert_row
         procedure :: delete_row => docx_e_delete_row
+        procedure :: page_setup => docx_e_page_setup
         procedure :: save => docx_e_save
         procedure :: part_count => docx_e_n_parts
         procedure :: part_text => docx_e_part
@@ -210,6 +211,11 @@ module ooxml_docx
             integer, intent(in) :: para
             type(status_t), intent(out) :: st
         end subroutine docx_e_delete_row
+        module subroutine docx_e_page_setup(d, width, height, margins, st)
+            class(docx_t), intent(inout) :: d
+            real, intent(in) :: width, height, margins(4)
+            type(status_t), intent(out) :: st
+        end subroutine docx_e_page_setup
         module subroutine docx_e_save(d, path, st)
             class(docx_t), intent(in) :: d
             character(*), intent(in) :: path
