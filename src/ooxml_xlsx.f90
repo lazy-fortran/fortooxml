@@ -10,13 +10,15 @@ module ooxml_xlsx
     !! of the sheet.
     use iso_fortran_env, only: int8, int64, dp => real64
     use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, read_file
-    use fortstd_xml, only: xml_doc_t, xml_parse, xml_attr, xml_has_attr, xml_local, xml_content, XML_ELEMENT
-    use ooxml_package, only: package_t, package_open, package_part, package_rels, package_main, rel_t
+    use fortstd_xml, only: xml_doc_t, xml_parse, xml_attr, xml_has_attr, xml_local, xml_content, XML_ELEMENT, &
+        xml_patch_t, xml_serialize
+    use ooxml_package, only: package_t, package_open, package_part, package_rels, package_main, rel_t, &
+        package_replace, package_save
     use fortdoc
     use ooxml_chart, only: chart_read
     implicit none
     private
-    public :: xlsx_t, xlsx_open, xlsx_open_file, excel_format, excel_locale
+    public :: xlsx_t, xlsx_open, xlsx_open_file, excel_format, excel_locale, xlsx_set_cell, xlsx_save
 
     ! printed row heights over the heights in the file: rows of a custom
     ! height and rows of automatic height (Calibri 11 rows of 15 pt print
@@ -48,6 +50,8 @@ module ooxml_xlsx
         ! the advance of the default font's digits in em
         real :: digit_em = 1038.0 / 2048.0
         logical :: date1904 = .false.
+        ! each sheet's part, for edits
+        character(len=256), allocatable :: sheet_parts(:)
     contains
         procedure :: image => xlsx_image
     end type xlsx_t
@@ -77,14 +81,21 @@ contains
         integer(int8), intent(in) :: bytes(:)
         type(xlsx_t), intent(out) :: d
         type(status_t), intent(out) :: st
+        call package_open(bytes, d%pkg, st)
+        if (.not. st%ok()) return
+        call xlsx_load(d, st)
+    end subroutine xlsx_open
+
+    subroutine xlsx_load(d, st)
+        !! The model of the workbook in package d%pkg.
+        type(xlsx_t), intent(inout) :: d
+        type(status_t), intent(out) :: st
         character(len=:), allocatable :: main, text
         type(xml_doc_t) :: wb
         type(rel_t), allocatable :: rels(:)
         type(status_t) :: rst
         integer :: c, sh, k, n, j, ls
         character(len=:), allocatable :: id, name, state, area
-        call package_open(bytes, d%pkg, st)
-        if (.not. st%ok()) return
         call package_main(d%pkg, main, st)
         if (.not. st%ok()) return
         call package_part(d%pkg, main, text, st)
@@ -92,7 +103,7 @@ contains
         call xml_parse(text, wb, st)
         if (.not. st%ok()) return
         call package_rels(d%pkg, main, rels, rst)
-        allocate (d%sheets(0), d%strings(0), d%fmt_ids(0), d%fmt_codes(0), d%cell_styles(0))
+        allocate (d%sheets(0), d%strings(0), d%fmt_ids(0), d%fmt_codes(0), d%cell_styles(0), d%sheet_parts(0))
         allocate (d%body(0), d%sections(0))
         call read_theme_colors(d, rels)
         call read_strings(d, rels)
@@ -128,7 +139,7 @@ contains
         end do
         j = 0
         st = status_t()
-    end subroutine xlsx_open
+    end subroutine xlsx_load
 
     ! --- XML helpers ---------------------------------------------------------
 
@@ -695,6 +706,10 @@ contains
                         cell%kind = CELL_NUMBER
                         cell%value = num(v)
                         cell%text = excel_format(cell%value, trim(d%cell_styles(cell%style)%num_fmt), d%date1904)
+                    else if (len(cell%formula) > 0) then
+                        ! a formula not yet calculated shows itself
+                        cell%kind = CELL_STRING
+                        cell%text = "=" // cell%formula
                     else
                         cell%kind = CELL_EMPTY
                         cell%text = ""
@@ -765,6 +780,7 @@ contains
         grown(1:size(d%sheets)) = d%sheets
         grown(size(grown)) = s
         call move_alloc(grown, d%sheets)
+        d%sheet_parts = [d%sheet_parts, [character(len=256) :: name]]
     end subroutine read_sheet
 
     subroutine print_scale(d, s)
@@ -996,6 +1012,193 @@ contains
         px = real(int(((256.0 * chars + int(128.0 / d%digit)) / 256.0) * d%digit))
         pt = px * 0.75
     end function col_points
+
+    subroutine xlsx_set_cell(d, sheet, row, col, text, st)
+        !! Cell (row, col) of sheet number `sheet` set to `text`: a number
+        !! when it reads as one, a formula when it starts with "=", else a
+        !! text; empty text empties the cell. The cell keeps its style; the
+        !! workbook is read again, and Excel recalculates formulas on opening.
+        type(xlsx_t), intent(inout) :: d
+        integer, intent(in) :: sheet, row, col
+        character(*), intent(in) :: text
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: xmltext, ref, cell, style
+        type(xml_doc_t) :: x
+        type(xml_patch_t) :: p
+        integer :: sd, r, c, rr, cr, cc
+        real(8) :: v
+        integer :: ios
+        if (sheet < 1 .or. sheet > size(d%sheet_parts) .or. row < 1 .or. col < 1) then
+            st = status_fail(STD_ERR_FORMAT, "no such cell")
+            return
+        end if
+        call package_part(d%pkg, trim(d%sheet_parts(sheet)), xmltext, st)
+        if (.not. st%ok()) return
+        call xml_parse(xmltext, x, st)
+        if (.not. st%ok()) return
+        ref = col_name(col) // itoa(row)
+        sd = first(x, x%root, "sheetData")
+        if (sd <= 0) then
+            st = status_fail(STD_ERR_FORMAT, "the sheet has no sheetData")
+            return
+        end if
+        style = ""
+        ! the row: this one, else the first after it
+        r = first(x, sd, "row")
+        do while (r > 0)
+            rr = int(num(xml_attr(x, r, "r")))
+            if (rr >= row) exit
+            r = next_el(x, r)
+        end do
+        if (r > 0) then
+            if (int(num(xml_attr(x, r, "r"))) /= row) r = -r
+        end if
+        if (r > 0) then
+            ! the cell in its row: this one, else the first after it
+            c = first(x, r, "c")
+            do while (c > 0)
+                call cell_ref(xml_attr(x, c, "r"), cr, cc)
+                if (cc >= col) exit
+                c = next_el(x, c)
+            end do
+            if (c > 0) then
+                call cell_ref(xml_attr(x, c, "r"), cr, cc)
+                if (cc == col) then
+                    if (xml_has_attr(x, c, "s")) style = ' s="' // xml_attr(x, c, "s") // '"'
+                    cell = cell_xml()
+                    p = patch(x%nodes(c)%open_lo, x%nodes(c)%close_hi, cell)
+                else
+                    cell = cell_xml()
+                    p = patch(x%nodes(c)%open_lo, x%nodes(c)%open_lo - 1, cell)
+                end if
+            else if (x%nodes(r)%close_lo == x%nodes(r)%open_lo) then
+                ! an empty row written <row .../>: opened up around the cell
+                cell = cell_xml()
+                p = patch(x%nodes(r)%open_hi - 1, x%nodes(r)%open_hi, ">" // cell // "</row>")
+                if (x%text(x%nodes(r)%open_hi - 1:x%nodes(r)%open_hi - 1) /= "/") &
+                    p = patch(x%nodes(r)%open_hi, x%nodes(r)%open_hi, "/>")
+            else
+                cell = cell_xml()
+                p = patch(x%nodes(r)%close_lo, x%nodes(r)%close_lo - 1, cell)
+            end if
+        else
+            cell = cell_xml()
+            if (len(cell) == 0) then
+                call reread()
+                return
+            end if
+            cell = '<row r="' // itoa(row) // '">' // cell // '</row>'
+            if (r < 0) then
+                p = patch(x%nodes(-r)%open_lo, x%nodes(-r)%open_lo - 1, cell)
+            else if (x%nodes(sd)%close_lo == x%nodes(sd)%open_lo) then
+                p = patch(x%nodes(sd)%open_lo, x%nodes(sd)%close_hi, "<sheetData>" // cell // "</sheetData>")
+            else
+                p = patch(x%nodes(sd)%close_lo, x%nodes(sd)%close_lo - 1, cell)
+            end if
+        end if
+        call package_replace(d%pkg, trim(d%sheet_parts(sheet)), xml_serialize(x, [p]))
+        if (len(text) > 0) then
+            if (text(1:1) == "=") call full_calc()
+        end if
+        call reread()
+    contains
+        function cell_xml() result(c)
+            character(len=:), allocatable :: c
+            if (len(text) == 0) then
+                c = ""
+                return
+            end if
+            read (text, *, iostat=ios) v
+            if (text(1:1) == "=") then
+                c = '<c r="' // ref // '"' // style // '><f>' // escape(text(2:)) // '</f></c>'
+            else if (ios == 0 .and. verify(trim(adjustl(text)), "0123456789.+-eE") == 0) then
+                c = '<c r="' // ref // '"' // style // '><v>' // trim(adjustl(text)) // '</v></c>'
+            else
+                c = '<c r="' // ref // '"' // style // ' t="inlineStr"><is><t xml:space="preserve">' // &
+                    escape(text) // '</t></is></c>'
+            end if
+        end function cell_xml
+
+        subroutine full_calc()
+            !! Excel and LibreOffice asked to calculate all formulas on opening.
+            character(len=:), allocatable :: main, wbtext
+            type(xml_doc_t) :: wb
+            type(status_t) :: rst
+            integer :: e
+            call package_main(d%pkg, main, rst)
+            if (.not. rst%ok()) return
+            call package_part(d%pkg, main, wbtext, rst)
+            if (.not. rst%ok()) return
+            call xml_parse(wbtext, wb, rst)
+            if (.not. rst%ok()) return
+            e = first(wb, wb%root, "calcPr")
+            if (e > 0) then
+                if (xml_attr(wb, e, "fullCalcOnLoad") == "1") return
+                call package_replace(d%pkg, main, xml_serialize(wb, [patch(wb%nodes(e)%open_lo + 7, &
+                    wb%nodes(e)%open_lo + 6, ' fullCalcOnLoad="1"')]))
+            else if (wb%nodes(wb%root)%close_lo > wb%nodes(wb%root)%open_lo) then
+                call package_replace(d%pkg, main, xml_serialize(wb, [patch(wb%nodes(wb%root)%close_lo, &
+                    wb%nodes(wb%root)%close_lo - 1, '<calcPr fullCalcOnLoad="1"/>')]))
+            end if
+        end subroutine full_calc
+
+        subroutine reread()
+            !! The workbook read again from its package as edited.
+            type(package_t), allocatable :: pkg
+            allocate (pkg, source=d%pkg)
+            call clear(d)
+            d%pkg = pkg
+            call xlsx_load(d, st)
+        end subroutine reread
+
+        subroutine clear(e)
+            type(xlsx_t), intent(out) :: e
+        end subroutine clear
+    end subroutine xlsx_set_cell
+
+    subroutine xlsx_save(d, path, st)
+        !! The workbook as edited written to `path`.
+        type(xlsx_t), intent(in) :: d
+        character(*), intent(in) :: path
+        type(status_t), intent(out) :: st
+        call package_save(d%pkg, path, st)
+    end subroutine xlsx_save
+
+    type(xml_patch_t) function patch(lo, hi, text) result(p)
+        integer, intent(in) :: lo, hi
+        character(*), intent(in) :: text
+        p%lo = lo
+        p%hi = hi
+        p%text = text
+    end function patch
+
+    function col_name(col) result(s)
+        !! Column 28 as "AB".
+        integer, intent(in) :: col
+        character(len=:), allocatable :: s
+        integer :: n
+        s = ""
+        n = col
+        do while (n > 0)
+            s = achar(iachar("A") + mod(n - 1, 26)) // s
+            n = (n - 1) / 26
+        end do
+    end function col_name
+
+    function escape(t) result(s)
+        character(*), intent(in) :: t
+        character(len=:), allocatable :: s
+        integer :: k
+        s = ""
+        do k = 1, len(t)
+            select case (t(k:k))
+            case ("&"); s = s // "&amp;"
+            case ("<"); s = s // "&lt;"
+            case (">"); s = s // "&gt;"
+            case default; s = s // t(k:k)
+            end select
+        end do
+    end function escape
 
     subroutine cell_ref(ref, row, col)
         !! "B12" as row 12, column 2; 0, 0 for none.

@@ -2729,7 +2729,7 @@ contains
         !! with a shared string, a styled number, a column width and a merge.
         use fortstd, only: str_to_bytes
         use fortzip, only: zip_writer_t, zip_add, zip_finish
-        use fortdoc, only: CELL_STRING, CELL_NUMBER
+        use fortdoc, only: CELL_STRING, CELL_EMPTY, CELL_NUMBER
         character(*), parameter :: NSS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' // &
             'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
         character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
@@ -2821,7 +2821,42 @@ contains
                 end associate
             end if
         end associate
+        ! edits: a number over a text keeps the cell's place, a text in a new
+        ! row, a formula, and an emptied cell; all saved and read back
+        call xlsx_set_cell(d, 1, 1, 1, "42", st)
+        call check(st%ok(), "a cell set")
+        call xlsx_set_cell(d, 1, 5, 2, "R&D <new>", st)
+        call xlsx_set_cell(d, 1, 1, 4, "=A1*2", st)
+        call xlsx_set_cell(d, 1, 1, 2, "", st)
+        associate (s => d%sheets(1))
+            call check(find_cell(s, 1, 1) > 0, "the number in A1")
+            if (find_cell(s, 1, 1) > 0) call check(s%cells(find_cell(s, 1, 1))%kind == CELL_NUMBER .and. &
+                s%cells(find_cell(s, 1, 1))%value == 42d0, "A1 now 42")
+            if (find_cell(s, 5, 2) > 0) call check(s%cells(find_cell(s, 5, 2))%text == "R&D <new>", &
+                "a text in a new fifth row, escaped and back")
+            call check(find_cell(s, 5, 2) > 0, "B5 written")
+            if (find_cell(s, 1, 4) > 0) call check(s%cells(find_cell(s, 1, 4))%formula == "A1*2", "a formula in D1")
+            call check(find_cell(s, 1, 2) == 0 .or. s%cells(max(1, find_cell(s, 1, 2)))%kind == CELL_EMPTY, &
+                "B1 emptied")
+        end associate
+        call xlsx_save(d, "/tmp/fortooxml-edited.xlsx", st)
+        call check(st%ok(), "the edited workbook saves")
+        call xlsx_open_file("/tmp/fortooxml-edited.xlsx", d, st)
+        call check(st%ok(), "and opens again")
+        if (st%ok()) call check(find_cell(d%sheets(1), 5, 2) > 0, "with its edits")
     end subroutine check_workbook
+
+    integer function find_cell(s, row, col) result(k)
+        !! The cell (row, col) of sheet s, 0 for none.
+        use fortdoc, only: sheet_t
+        type(sheet_t), intent(in) :: s
+        integer, intent(in) :: row, col
+        integer :: j
+        k = 0
+        do j = 1, s%n_cells
+            if (s%cells(j)%row == row .and. s%cells(j)%col == col) k = j
+        end do
+    end function find_cell
 
     subroutine check_chart()
         !! A column chart of two series over three categories, the second
