@@ -184,6 +184,24 @@ contains
             return
         end if
         allocate (p(0))
+        ! a graphic frame (a table, chart or diagram) has its frame in p:xfrm
+        ! and no shape properties: only its place and size change
+        if (xml_local(d%parts(k)%xml, el) == "graphicFrame") then
+            xf = child(d, k, el, "xfrm")
+            if (xf == 0) then
+                st = status_fail(STD_ERR_ARGUMENT, "frame " // itoa(id) // " has no place to change")
+                return
+            end if
+            call sh_frame(d, k, xf, x, y, cx, cy, rot, fh, fv)
+            if (spec%x /= SHAPE_UNSET) x = spec%x
+            if (spec%y /= SHAPE_UNSET) y = spec%y
+            if (spec%cx /= SHAPE_UNSET) cx = spec%cx
+            if (spec%cy /= SHAPE_UNSET) cy = spec%cy
+            call sh_commit(d, k, [sh_patch(d%parts(k)%xml%nodes(xf)%open_lo, d%parts(k)%xml%nodes(xf)%close_hi, &
+                '<p:xfrm><a:off x="' // itoa(int(x)) // '" y="' // itoa(int(y)) // '"/><a:ext cx="' // &
+                itoa(int(cx)) // '" cy="' // itoa(int(cy)) // '"/></p:xfrm>')], st)
+            return
+        end if
         spr = child(d, k, el, "spPr")
         if (spr == 0) then
             st = status_fail(STD_ERR_ARGUMENT, "shape " // itoa(id) // " has no shape properties to change")

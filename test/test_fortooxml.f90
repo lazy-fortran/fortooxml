@@ -2136,6 +2136,7 @@ contains
         integer(int8), allocatable :: bytes(:)
         type(pptx_t) :: d, e
         type(status_t) :: st
+        type(shape_spec_t) :: spec
         integer :: k, t, q
         character(len=8) :: names(3) = [character(8) :: "one", "two", "three"]
         ! a PNG of one green pixel
@@ -2186,6 +2187,12 @@ contains
         ! a table and a picture inserted on the first slide, kept in the file
         call pptx_table_add(d, 1, 2, 3, k, st)
         call check(st%ok() .and. k > 0, "a table inserted on a slide")
+        ! the table's frame moved to the top left corner
+        spec = shape_spec_t()
+        spec%x = 12700_int64
+        spec%y = 25400_int64
+        call d%shape_set(1, k, spec, st)
+        call check(st%ok(), "a table's frame moved")
         call pptx_picture_add(d, 1, PNG, "png", 914400_int64, 457200_int64, k, st)
         call check(st%ok() .and. k > 0, "a picture inserted on a slide")
         call d%save(dir // "/inserts.pptx", st)
@@ -2197,7 +2204,10 @@ contains
             associate (sh => e%shapes(e%slides(1)%shapes(k)))
                 if (.not. allocated(sh%blocks)) cycle
                 if (size(sh%blocks) == 0) cycle
-                if (e%blocks(sh%blocks(1))%kind == BLOCK_TABLE) t = e%blocks(sh%blocks(1))%index
+                if (e%blocks(sh%blocks(1))%kind == BLOCK_TABLE) then
+                    t = e%blocks(sh%blocks(1))%index
+                    call check(sh%x == 12700 .and. sh%y == 25400, "the table where it was moved")
+                end if
             end associate
         end do
         call check(t > 0, "its table")
