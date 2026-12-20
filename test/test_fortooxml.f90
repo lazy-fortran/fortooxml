@@ -3248,9 +3248,11 @@ contains
                 .not. d%sheets(1)%row_hidden(2), "the filtered row hidden, the other shown")
         end if
         call check(index(sheet_xml(d), '<autoFilter ref="A1:D3"/>') > 0, "the filter's range written")
+        call check(all(d%sheets(1)%filter == [1, 1, 3, 4]), "and read into the sheet")
         call xlsx_freeze(d, 1, 2, 1, st)
         call check(st%ok() .and. index(sheet_xml(d), 'ySplit="1"') > 0 .and. index(sheet_xml(d), 'state="frozen"') > 0, &
             "the top row frozen")
+        call check(d%sheets(1)%freeze_rows == 1 .and. d%sheets(1)%freeze_cols == 0, "the sheet's frozen row read")
         call xlsx_filter(d, 1, 1, 1, 3, 4, [.false., .false.], st)
         call check(index(sheet_xml(d), "<autoFilter") == 0, "the filter taken away")
         call xlsx_save(d, "/tmp/fortooxml-edited.xlsx", st)
