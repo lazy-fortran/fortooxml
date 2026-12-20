@@ -18,7 +18,8 @@ module ooxml_xlsx
     use ooxml_chart, only: chart_read
     implicit none
     private
-    public :: xlsx_t, xlsx_open, xlsx_open_file, excel_format, excel_locale, xlsx_set_cell, xlsx_save
+    public :: xlsx_t, xlsx_open, xlsx_open_file, excel_format, excel_locale, xlsx_set_cell, xlsx_save, &
+        xlsx_set_results
 
     ! printed row heights over the heights in the file: rows of a custom
     ! height and rows of automatic height (Calibri 11 rows of 15 pt print
@@ -1155,6 +1156,98 @@ contains
             type(xlsx_t), intent(out) :: e
         end subroutine clear
     end subroutine xlsx_set_cell
+
+    subroutine xlsx_set_results(d, sheet, rows, cols, kinds, nums, texts, st)
+        !! The calculated results of formula cells (rows(k), cols(k)) of
+        !! sheet `sheet` stored as their cached values: kinds(k) a CELL_*
+        !! kind, nums(k) a number or truth value (1 true), texts(k) a text
+        !! or an error's code. Each cell keeps its formula and style; cells
+        !! without a formula are left alone. The workbook is read again.
+        type(xlsx_t), intent(inout) :: d
+        integer, intent(in) :: sheet, rows(:), cols(:), kinds(:)
+        real(8), intent(in) :: nums(:)
+        character(*), intent(in) :: texts(:)
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: xmltext, open_tag, f_xml, v_xml
+        type(xml_doc_t) :: x
+        type(xml_patch_t), allocatable :: ps(:)
+        integer :: sd, r, c, k, rr, cc, f, n
+        if (sheet < 1 .or. sheet > size(d%sheet_parts)) then
+            st = status_fail(STD_ERR_FORMAT, "no such sheet")
+            return
+        end if
+        call package_part(d%pkg, trim(d%sheet_parts(sheet)), xmltext, st)
+        if (.not. st%ok()) return
+        call xml_parse(xmltext, x, st)
+        if (.not. st%ok()) return
+        sd = first(x, x%root, "sheetData")
+        if (sd <= 0) return
+        allocate (ps(0))
+        n = 0
+        r = first(x, sd, "row")
+        do while (r > 0)
+            c = first(x, r, "c")
+            do while (c > 0)
+                f = first(x, c, "f")
+                if (f > 0) then
+                    call cell_ref(xml_attr(x, c, "r"), rr, cc)
+                    do k = 1, size(rows)
+                        if (rows(k) /= rr .or. cols(k) /= cc) cycle
+                        open_tag = '<c r="' // xml_attr(x, c, "r") // '"'
+                        if (xml_has_attr(x, c, "s")) open_tag = open_tag // ' s="' // xml_attr(x, c, "s") // '"'
+                        select case (kinds(k))
+                        case (CELL_STRING)
+                            open_tag = open_tag // ' t="str"'
+                            v_xml = '<v>' // escape(trim(texts(k))) // '</v>'
+                        case (CELL_BOOL)
+                            open_tag = open_tag // ' t="b"'
+                            v_xml = '<v>' // merge("1", "0", nums(k) /= 0.0d0) // '</v>'
+                        case (CELL_ERROR)
+                            open_tag = open_tag // ' t="e"'
+                            v_xml = '<v>' // escape(trim(texts(k))) // '</v>'
+                        case default
+                            v_xml = '<v>' // number_text(nums(k)) // '</v>'
+                        end select
+                        f_xml = x%text(x%nodes(f)%open_lo:x%nodes(f)%close_hi)
+                        n = n + 1
+                        ps = [ps, patch(x%nodes(c)%open_lo, x%nodes(c)%close_hi, open_tag // '>' // f_xml // v_xml // &
+                            '</c>')]
+                        exit
+                    end do
+                end if
+                c = next_el(x, c)
+            end do
+            r = next_el(x, r)
+        end do
+        if (n == 0) return
+        call package_replace(d%pkg, trim(d%sheet_parts(sheet)), xml_serialize(x, ps))
+        call reread()
+    contains
+        subroutine reread()
+            type(package_t), allocatable :: pkg
+            allocate (pkg, source=d%pkg)
+            call clear(d)
+            d%pkg = pkg
+            call xlsx_load(d, st)
+        end subroutine reread
+
+        subroutine clear(e)
+            type(xlsx_t), intent(out) :: e
+        end subroutine clear
+    end subroutine xlsx_set_results
+
+    function number_text(x) result(s)
+        !! A number as xlsx stores it: shortest exact digits, no padding.
+        real(8), intent(in) :: x
+        character(len=:), allocatable :: s
+        character(len=40) :: t
+        if (x == aint(x) .and. abs(x) < 1.0d15) then
+            write (t, '(i0)') nint(x, 8)
+        else
+            write (t, '(es24.16e3)') x
+        end if
+        s = trim(adjustl(t))
+    end function number_text
 
     subroutine xlsx_save(d, path, st)
         !! The workbook as edited written to `path`.

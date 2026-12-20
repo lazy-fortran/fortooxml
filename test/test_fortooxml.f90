@@ -3063,6 +3063,14 @@ contains
             call check(find_cell(s, 1, 2) == 0 .or. s%cells(max(1, find_cell(s, 1, 2)))%kind == CELL_EMPTY, &
                 "B1 emptied")
         end associate
+        ! the formula's result stored as its cached value, the formula kept
+        call xlsx_set_results(d, 1, [1], [4], [CELL_NUMBER], [84d0], [character(1) :: ""], st)
+        call check(st%ok(), "a result stored")
+        associate (s => d%sheets(1))
+            if (find_cell(s, 1, 4) > 0) call check(s%cells(find_cell(s, 1, 4))%formula == "A1*2" .and. &
+                s%cells(find_cell(s, 1, 4))%kind == CELL_NUMBER .and. s%cells(find_cell(s, 1, 4))%value == 84d0, &
+                "D1 keeps its formula and shows 84")
+        end associate
         call xlsx_save(d, "/tmp/fortooxml-edited.xlsx", st)
         call check(st%ok(), "the edited workbook saves")
         call xlsx_open_file("/tmp/fortooxml-edited.xlsx", d, st)
