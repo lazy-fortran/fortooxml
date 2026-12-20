@@ -53,6 +53,8 @@ module ooxml_xlsx
         logical :: date1904 = .false.
         ! each sheet's part, for edits
         character(len=256), allocatable :: sheet_parts(:)
+        ! the looks of conditional formats (dxfs): fill, font colour, bold, italic
+        integer, allocatable :: dxfs(:, :)
     contains
         procedure :: image => xlsx_image
     end type xlsx_t
@@ -487,6 +489,36 @@ contains
             borders(4, n) = edge(first(x, c, "right"))
             c = next_el(x, c)
         end do
+        ! the differential formats conditional formats give cells
+        n = 0
+        c = first(x, first(x, x%root, "dxfs"), "dxf")
+        do while (c > 0)
+            n = n + 1
+            c = next_el(x, c)
+        end do
+        allocate (d%dxfs(4, n))
+        d%dxfs = -1
+        n = 0
+        c = first(x, first(x, x%root, "dxfs"), "dxf")
+        do while (c > 0)
+            n = n + 1
+            e = first(x, first(x, c, "fill"), "patternFill")
+            if (e > 0) then
+                ! a dxf's solid fill is its bgColor
+                if (first(x, e, "bgColor") > 0) then
+                    d%dxfs(1, n) = colour(d, x, first(x, e, "bgColor"))
+                else if (first(x, e, "fgColor") > 0) then
+                    d%dxfs(1, n) = colour(d, x, first(x, e, "fgColor"))
+                end if
+            end if
+            e = first(x, c, "font")
+            if (e > 0) then
+                if (first(x, e, "color") > 0) d%dxfs(2, n) = colour(d, x, first(x, e, "color"))
+                if (first(x, e, "b") > 0) d%dxfs(3, n) = merge(0, 1, off(xml_attr(x, first(x, e, "b"), "val")))
+                if (first(x, e, "i") > 0) d%dxfs(4, n) = merge(0, 1, off(xml_attr(x, first(x, e, "i"), "val")))
+            end if
+            c = next_el(x, c)
+        end do
         c = first(x, first(x, x%root, "cellXfs"), "xf")
         do while (c > 0)
             cs = cell_style_t()
@@ -826,6 +858,7 @@ contains
             s%filter = s%area
             s%area = kept
         end if
+        call read_conditions(d, x, s)
         e = first(x, x%root, "pageMargins")
         if (e > 0) then
             s%margins(1) = real(72 * num(xml_attr(x, e, "left")))
@@ -881,6 +914,118 @@ contains
         call move_alloc(grown, d%sheets)
         d%sheet_parts = [d%sheet_parts, [character(len=256) :: name]]
     end subroutine read_sheet
+
+    subroutine read_conditions(d, x, s)
+        !! The sheet's conditional formats (colour scales, expressions,
+        !! comparisons, data bars), sorted by priority.
+        type(xlsx_t), intent(in) :: d
+        type(xml_doc_t), intent(in) :: x
+        type(sheet_t), intent(inout) :: s
+        type(cond_format_t) :: cf
+        type(cond_format_t), allocatable :: all(:), grown(:)
+        integer :: c, r, e, k, n, dxf, j
+        character(len=:), allocatable :: refs, one
+        integer :: area(4)
+        allocate (all(0))
+        c = first(x, x%root, "conditionalFormatting")
+        do while (c > 0)
+            if (xml_local(x, c) == "conditionalFormatting") then
+                ! the ranges of sqref, separated by spaces
+                refs = trim(xml_attr(x, c, "sqref")) // " "
+                r = first(x, c, "cfRule")
+                do while (r > 0)
+                    cf = cond_format_t()
+                    allocate (cf%ranges(4, 0))
+                    k = 1
+                    do while (k <= len(refs))
+                        n = index(refs(k:), " ")
+                        if (n <= 1) then
+                            k = k + 1
+                            cycle
+                        end if
+                        one = refs(k:k + n - 2)
+                        k = k + n
+                        call print_area(one, area)
+                        if (area(1) > 0) cf%ranges = reshape([cf%ranges, area], [4, size(cf%ranges, 2) + 1])
+                    end do
+                    cf%priority = int(num(xml_attr(x, r, "priority")))
+                    cf%stop = xml_attr(x, r, "stopIfTrue") == "1"
+                    dxf = -1
+                    if (xml_has_attr(x, r, "dxfId")) dxf = int(num(xml_attr(x, r, "dxfId"))) + 1
+                    if (allocated(d%dxfs) .and. dxf >= 1) then
+                        if (dxf <= size(d%dxfs, 2)) then
+                            cf%fill = d%dxfs(1, dxf)
+                            cf%colour = d%dxfs(2, dxf)
+                            cf%bold = d%dxfs(3, dxf)
+                            cf%italic = d%dxfs(4, dxf)
+                        end if
+                    end if
+                    select case (xml_attr(x, r, "type"))
+                    case ("colorScale")
+                        cf%kind = COND_SCALE
+                        e = first(x, first(x, r, "colorScale"), "cfvo")
+                        j = 0
+                        do while (e > 0 .and. j < 3)
+                            if (xml_local(x, e) == "cfvo") then
+                                j = j + 1
+                                cf%point_kind(j) = xml_attr(x, e, "type")
+                                cf%point_value(j) = num(xml_attr(x, e, "val"))
+                            end if
+                            e = next_el(x, e)
+                        end do
+                        cf%n_points = j
+                        e = first(x, first(x, r, "colorScale"), "color")
+                        j = 0
+                        do while (e > 0 .and. j < 3)
+                            if (xml_local(x, e) == "color") then
+                                j = j + 1
+                                cf%point_colour(j) = colour(d, x, e)
+                            end if
+                            e = next_el(x, e)
+                        end do
+                    case ("dataBar")
+                        cf%kind = COND_BAR
+                        cf%point_colour(1) = colour(d, x, first(x, first(x, r, "dataBar"), "color"))
+                    case ("expression")
+                        cf%kind = COND_EXPRESSION
+                        cf%formula = xml_content(x, first(x, r, "formula"))
+                    case ("cellIs")
+                        cf%kind = COND_CELL_IS
+                        cf%operator = xml_attr(x, r, "operator")
+                        e = first(x, r, "formula")
+                        if (e > 0) cf%formula = xml_content(x, e)
+                        e = next_el(x, e)
+                        if (e > 0) then
+                            if (xml_local(x, e) == "formula") cf%formula2 = xml_content(x, e)
+                        end if
+                    end select
+                    if (cf%kind > 0 .and. size(cf%ranges, 2) > 0) then
+                        allocate (grown(size(all) + 1))
+                        grown(1:size(all)) = all
+                        grown(size(grown)) = cf
+                        call move_alloc(grown, all)
+                    end if
+                    r = next_el(x, r)
+                    if (r > 0) then
+                        if (xml_local(x, r) /= "cfRule") r = 0
+                    end if
+                end do
+            end if
+            c = next_el(x, c)
+        end do
+        ! lower priority numbers first
+        do k = 2, size(all)
+            cf = all(k)
+            j = k - 1
+            do while (j >= 1)
+                if (all(j)%priority <= cf%priority) exit
+                all(j + 1) = all(j)
+                j = j - 1
+            end do
+            all(j + 1) = cf
+        end do
+        call move_alloc(all, s%conds)
+    end subroutine read_conditions
 
     subroutine print_scale(d, s)
         !! Widths and heights as Excel prints them. Columns count in the
