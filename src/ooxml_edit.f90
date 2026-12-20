@@ -12,6 +12,8 @@ module ooxml_edit
     use ooxml_package, only: package_t, package_replace, package_save, package_has, package_add_rel, &
         package_add_default, package_part, REL_IMAGE, REL_NUMBERING, package_add_override
     use fortdoc_edit, only: edit_place_t, doc_place_index, doc_place_at, doc_run_length
+    use ooxml_props, only: twips
+    use fortdoc, only: BLOCK_PARA, UNSET
     use ooxml_docx, only: docx_t, run_t, docx_load, RUN_TEXT, CHANGE_INSERT, CHANGE_DELETE, rel_target
     implicit none
     private
@@ -21,7 +23,7 @@ module ooxml_edit
     public :: docx_insert, docx_delete, docx_split, docx_restore, docx_save, docx_reload, &
         docx_place_index, docx_place_at, docx_format, docx_para_style, docx_review, &
         docx_insert_picture, docx_insert_row, docx_delete_row, docx_next_cell, docx_para_prop, docx_list, &
-        docx_insert_table
+        docx_insert_table, docx_page_setup
 
     integer :: last_id = 0      ! the last id given to a tracked change or drawing
 
@@ -694,6 +696,125 @@ contains
         end do
         if (e > at + 1) read (t(at + 1:e - 1), *, iostat=ios) v
     end function number_after
+
+    subroutine docx_page_setup(d, width, height, margins, st)
+        !! Every section of the main text on a page `width` by `height` points,
+        !! landscape when wider than high, with `margins` top, right, bottom
+        !! and left in points; a value below 0 keeps the section's own.
+        type(docx_t), intent(inout) :: d
+        real, intent(in) :: width, height, margins(4)
+        type(status_t), intent(out) :: st
+        type(xml_doc_t) :: x
+        type(xml_patch_t), allocatable :: patches(:)
+        character(len=:), allocatable :: pre, t
+        character(*), parameter :: SIDES(4) = [character(6) :: "top", "right", "bottom", "left"]
+        character(*), parameter :: BEFORE(5) = [character(15) :: "headerReference", "footerReference", &
+            "footnotePr", "endnotePr", "type"]
+        integer :: part, e, sz, mar, k, c, at, w, h
+        st = status_t()
+        if (d%n_blocks == 0 .or. .not. allocated(d%body)) return
+        if (size(d%body) == 0) return
+        ! the part of the main text: its first block's
+        if (d%blocks(d%body(1))%kind == BLOCK_PARA) then
+            part = d%paras(d%blocks(d%body(1))%index)%part
+        else
+            part = 1
+        end if
+        x = d%parts(part)%xml
+        allocate (patches(0))
+        do e = 1, x%n
+            if (x%nodes(e)%kind /= XML_ELEMENT) cycle
+            if (x%nodes(e)%ns /= d%w .or. xml_local(x, e) /= "sectPr") cycle
+            ! a section's earlier properties, kept by a tracked change
+            if (x%nodes(e)%parent > 0) then
+                if (xml_local(x, x%nodes(e)%parent) == "sectPrChange") cycle
+            end if
+            pre = prefix(x, e)
+            sz = xml_child(x, e, d%w, "pgSz")
+            mar = xml_child(x, e, d%w, "pgMar")
+            w = nint(20 * width)
+            h = nint(20 * height)
+            if (width < 0.0) w = max(0, twips(x, sz, "w"))
+            if (height < 0.0) h = max(0, twips(x, sz, "h"))
+            t = "<" // qualified(pre, "pgSz") // " " // qualified(pre, "w") // '="' // itoa(w) // '" ' // &
+                qualified(pre, "h") // '="' // itoa(h) // '"'
+            if (w > h) t = t // " " // qualified(pre, "orient") // '="landscape"'
+            t = t // "/><" // qualified(pre, "pgMar")
+            do k = 1, 4
+                c = nint(20 * margins(k))
+                if (margins(k) < 0.0) c = max(0, twips(x, mar, trim(SIDES(k))))
+                t = t // " " // qualified(pre, trim(SIDES(k))) // '="' // itoa(c) // '"'
+            end do
+            ! the header's and footer's distances and the gutter as they were
+            t = t // " " // qualified(pre, "header") // '="' // itoa(kept(mar, "header", 709)) // '" ' // &
+                qualified(pre, "footer") // '="' // itoa(kept(mar, "footer", 709)) // '" ' // &
+                qualified(pre, "gutter") // '="' // itoa(kept(mar, "gutter", 0)) // '"/>'
+            if (sz > 0 .and. mar > 0 .and. x%nodes(mar)%open_lo > x%nodes(sz)%close_hi) then
+                ! both in place, in order: replaced together with what lies between
+                call push(patches, x%nodes(sz)%open_lo, x%nodes(sz)%close_hi, first_tag(t))
+                call push(patches, x%nodes(mar)%open_lo, x%nodes(mar)%close_hi, second_tag(t))
+            else
+                if (sz > 0) call push(patches, x%nodes(sz)%open_lo, x%nodes(sz)%close_hi, "")
+                if (mar > 0) call push(patches, x%nodes(mar)%open_lo, x%nodes(mar)%close_hi, "")
+                ! the page after the references, notes' properties and type, as
+                ! the schema orders a section's properties
+                at = x%nodes(e)%open_hi + 1
+                if (x%nodes(e)%close_lo == x%nodes(e)%open_lo) then
+                    call push(patches, x%nodes(e)%open_lo, x%nodes(e)%close_hi, open_tag(x, e) // t // &
+                        "</" // xml_name(x, e) // ">")
+                    cycle
+                end if
+                c = x%nodes(e)%first
+                do while (c > 0)
+                    if (x%nodes(c)%kind == XML_ELEMENT) then
+                        if (any(BEFORE == xml_local(x, c))) at = x%nodes(c)%close_hi + 1
+                    end if
+                    c = x%nodes(c)%next
+                end do
+                call push(patches, at, at - 1, t)
+            end if
+        end do
+        if (size(patches) == 0) return
+        call sort_patches(patches)
+        call apply(d, part, patches, st)
+    contains
+        integer function kept(node, name, default) result(v)
+            integer, intent(in) :: node, default
+            character(*), intent(in) :: name
+            v = twips(x, node, name)
+            if (v == UNSET) v = default
+        end function kept
+
+        function first_tag(u) result(r)
+            character(*), intent(in) :: u
+            character(len=:), allocatable :: r
+            r = u(1:index(u, "/>"))
+            r = r // ">"
+        end function first_tag
+
+        function second_tag(u) result(r)
+            character(*), intent(in) :: u
+            character(len=:), allocatable :: r
+            r = u(index(u, "/>") + 2:)
+        end function second_tag
+    end subroutine docx_page_setup
+
+    subroutine sort_patches(list)
+        !! Patches in the order of their places in the text.
+        type(xml_patch_t), intent(inout) :: list(:)
+        type(xml_patch_t) :: p
+        integer :: i, j
+        do i = 2, size(list)
+            p = list(i)
+            j = i - 1
+            do while (j >= 1)
+                if (list(j)%lo <= p%lo) exit
+                list(j + 1) = list(j)
+                j = j - 1
+            end do
+            list(j + 1) = p
+        end do
+    end subroutine sort_patches
 
     subroutine docx_insert_table(d, para, rows, cols, st)
         !! A table of `rows` by `cols` empty cells with single borders after
