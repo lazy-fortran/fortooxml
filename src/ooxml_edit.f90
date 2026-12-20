@@ -13,7 +13,7 @@ module ooxml_edit
         package_add_default, package_part, REL_IMAGE, REL_NUMBERING, package_add_override
     use fortdoc_edit, only: edit_place_t, doc_place_index, doc_place_at, doc_run_length
     use ooxml_props, only: twips
-    use fortdoc, only: BLOCK_PARA, UNSET
+    use fortdoc, only: BLOCK_PARA, UNSET, section_t
     use ooxml_docx, only: docx_t, run_t, docx_load, RUN_TEXT, CHANGE_INSERT, CHANGE_DELETE, rel_target
     implicit none
     private
@@ -710,8 +710,10 @@ contains
         character(*), parameter :: SIDES(4) = [character(6) :: "top", "right", "bottom", "left"]
         character(*), parameter :: BEFORE(5) = [character(15) :: "headerReference", "footerReference", &
             "footnotePr", "endnotePr", "type"]
-        integer :: part, e, sz, mar, k, c, at, w, h
+        integer :: part, e, sz, mar, k, c, at, w, h, n
+        type(section_t) :: sec
         st = status_t()
+        n = 0
         if (d%n_blocks == 0 .or. .not. allocated(d%body)) return
         if (size(d%body) == 0) return
         ! the part of the main text: its first block's
@@ -732,22 +734,28 @@ contains
             pre = prefix(x, e)
             sz = xml_child(x, e, d%w, "pgSz")
             mar = xml_child(x, e, d%w, "pgMar")
+            ! what is kept comes from the section as read, with Word's
+            ! defaults where its properties say nothing
+            n = n + 1
+            if (allocated(d%sections)) then
+                if (size(d%sections) > 0) sec = d%sections(min(n, size(d%sections)))
+            end if
             w = nint(20 * width)
             h = nint(20 * height)
-            if (width < 0.0) w = max(0, twips(x, sz, "w"))
-            if (height < 0.0) h = max(0, twips(x, sz, "h"))
+            if (width < 0.0) w = sec%page_w
+            if (height < 0.0) h = sec%page_h
             t = "<" // qualified(pre, "pgSz") // " " // qualified(pre, "w") // '="' // itoa(w) // '" ' // &
                 qualified(pre, "h") // '="' // itoa(h) // '"'
             if (w > h) t = t // " " // qualified(pre, "orient") // '="landscape"'
             t = t // "/><" // qualified(pre, "pgMar")
             do k = 1, 4
                 c = nint(20 * margins(k))
-                if (margins(k) < 0.0) c = max(0, twips(x, mar, trim(SIDES(k))))
+                if (margins(k) < 0.0) c = side(k)
                 t = t // " " // qualified(pre, trim(SIDES(k))) // '="' // itoa(c) // '"'
             end do
             ! the header's and footer's distances and the gutter as they were
-            t = t // " " // qualified(pre, "header") // '="' // itoa(kept(mar, "header", 709)) // '" ' // &
-                qualified(pre, "footer") // '="' // itoa(kept(mar, "footer", 709)) // '" ' // &
+            t = t // " " // qualified(pre, "header") // '="' // itoa(sec%header) // '" ' // &
+                qualified(pre, "footer") // '="' // itoa(sec%footer) // '" ' // &
                 qualified(pre, "gutter") // '="' // itoa(kept(mar, "gutter", 0)) // '"/>'
             if (sz > 0 .and. mar > 0 .and. x%nodes(mar)%open_lo > x%nodes(sz)%close_hi) then
                 ! both in place, in order: replaced together with what lies between
@@ -778,6 +786,17 @@ contains
         call sort_patches(patches)
         call apply(d, part, patches, st)
     contains
+        integer function side(q) result(v)
+            !! The section's margin q: top, right, bottom or left.
+            integer, intent(in) :: q
+            select case (q)
+            case (1); v = sec%top
+            case (2); v = sec%right
+            case (3); v = sec%bottom
+            case default; v = sec%left
+            end select
+        end function side
+
         integer function kept(node, name, default) result(v)
             integer, intent(in) :: node, default
             character(*), intent(in) :: name
