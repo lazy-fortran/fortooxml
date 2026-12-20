@@ -42,6 +42,7 @@ program test_fortooxml
     call check_slide_numbers()
     call check_slide_builds()
     call check_slide_table()
+    call check_slide_media()
     call check_slide_edits()
     call check_geometry()
     call check_slide_geometry()
@@ -2113,6 +2114,67 @@ contains
         write (t, '(i0)') n
         s = trim(t)
     end function timing_num
+
+    subroutine check_slide_media()
+        !! A slide with a video embedded through p14:media that starts by
+        !! itself, and a sound linked outside the deck, which is left out.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' // &
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' // &
+            'xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        character(*), parameter :: PKG = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' // &
+            'relationships">'
+        character(*), parameter :: PIC = '<p:blipFill><a:blip r:embed="rId3"/><a:stretch/></p:blipFill><p:spPr>' // &
+            '<a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/>' // &
+            '</p:spPr></p:pic>'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(pptx_t) :: d
+        type(status_t) :: st
+        integer :: v
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
+            'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
+            'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
+            'vnd.openxmlformats-package.relationships+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes(PKG // '<Relationship Id="rId1" Type="' // RELS // &
+            'officeDocument" Target="ppt/presentation.xml"/></Relationships>'))
+        call zip_add(z, "ppt/_rels/presentation.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId2" ' // &
+            'Type="' // RELS // 'slide" Target="slides/slide1.xml"/></Relationships>'))
+        call zip_add(z, "ppt/presentation.xml", str_to_bytes('<p:presentation ' // NSP // '><p:sldIdLst>' // &
+            '<p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>'))
+        call zip_add(z, "ppt/slides/slide1.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:spTree>' // &
+            '<p:pic><p:nvPicPr><p:cNvPr id="4" name="Clip"/><p:cNvPicPr/><p:nvPr><a:videoFile r:link="rId1"/>' // &
+            '<p:extLst><p:ext uri="{DAA4B4D4-6D71-4841-9C94-3DE7FCFB9230}"><p14:media r:embed="rId2"/></p:ext>' // &
+            '</p:extLst></p:nvPr></p:nvPicPr>' // PIC // &
+            '<p:pic><p:nvPicPr><p:cNvPr id="5" name="Tune"/><p:cNvPicPr/><p:nvPr><a:audioFile r:link="rId4"/>' // &
+            '</p:nvPr></p:nvPicPr>' // PIC // '</p:spTree></p:cSld><p:timing><p:tnLst><p:par><p:cTn id="1" ' // &
+            'nodeType="tmRoot"><p:childTnLst><p:seq><p:cTn id="2" nodeType="mainSeq"><p:childTnLst><p:par>' // &
+            '<p:cTn id="3"><p:stCondLst><p:cond delay="indefinite"/><p:cond evt="onBegin" delay="0"/>' // &
+            '</p:stCondLst><p:childTnLst><p:par><p:cTn id="4" presetClass="mediacall" nodeType="afterEffect">' // &
+            '<p:childTnLst><p:cmd type="call" cmd="playFrom(0.0)"><p:cBhvr><p:cTn id="5" dur="1"/><p:tgtEl>' // &
+            '<p:spTgt spid="4"/></p:tgtEl></p:cBhvr></p:cmd></p:childTnLst></p:cTn></p:par></p:childTnLst>' // &
+            '</p:cTn></p:par></p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst>' // &
+            '</p:timing></p:sld>'))
+        call zip_add(z, "ppt/slides/_rels/slide1.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
+            'Type="' // RELS // 'video" Target="../media/clip.mp4"/><Relationship Id="rId2" Type="http://' // &
+            'schemas.microsoft.com/office/2007/relationships/media" Target="../media/clip.mp4"/><Relationship ' // &
+            'Id="rId3" Type="' // RELS // 'image" Target="../media/poster.png"/><Relationship Id="rId4" Type="' // &
+            RELS // 'audio" Target="file:///C:/tune.mp3" TargetMode="External"/></Relationships>'))
+        call zip_finish(z, bytes)
+        call pptx_open(bytes, d, st)
+        call check(st%ok(), "a slide with a video opens")
+        if (.not. st%ok()) return
+        call check(size(d%slides(1)%shapes) == 2, "the video and the sound as pictures")
+        if (size(d%slides(1)%shapes) /= 2) return
+        v = d%slides(1)%shapes(1)
+        call check(allocated(d%shapes(v)%media), "the video's part")
+        if (allocated(d%shapes(v)%media)) call check(d%shapes(v)%media == "ppt/media/clip.mp4" .and. &
+            d%shapes(v)%video .and. d%shapes(v)%autoplay, "an embedded video that starts by itself")
+        call check(.not. allocated(d%shapes(d%slides(1)%shapes(2))%media), "a sound outside the deck left out")
+    end subroutine check_slide_media
 
     subroutine check_slide_table()
         !! A table of three rows on a slide with the deck's table style: the
