@@ -6,7 +6,7 @@ submodule (ooxml_pptx) ooxml_pptx_shapes
     !! again whenever a shape it joins changes.
     use fortstd, only: STD_ERR_ARGUMENT
     use fortstd_xml, only: xml_patch_t, xml_serialize, xml_escape
-    use ooxml_package, only: package_replace
+    use ooxml_package, only: package_replace, package_has, package_add_rel, package_add_default, REL_IMAGE
     implicit none
 
     real, parameter :: PI = acos(-1.0)
@@ -65,6 +65,107 @@ contains
             sh_ln(spec%line, spec%line_w, sh_dash(spec%dash)) // '</p:spPr>' // trim(merge(repeat(" ", len(SHAPE_STYLE)), SHAPE_STYLE, &
             spec%text_box)) // sh_text_body(spec%text, spec%text_size, spec%text_color) // '</p:sp>')], st)
     end subroutine pptx_shape_add
+
+    module subroutine pptx_table_add(d, slide, rows, cols, id, st)
+        !! An empty table of `rows` by `cols` in the slide's middle, as
+        !! PowerPoint inserts one: two thirds of the slide wide, rows of its
+        !! default height (0.4 in), every cell lined thinly in the text colour.
+        class(pptx_t), intent(inout) :: d
+        integer, intent(in) :: slide, rows, cols
+        integer, intent(out) :: id
+        type(status_t), intent(out) :: st
+        character(*), parameter :: LINE = '<a:solidFill><a:schemeClr val="tx1"/></a:solidFill>'
+        character(len=:), allocatable :: xml, cell, edges
+        integer(int64) :: x, y, cx, cy, col_w
+        integer :: k, tree, r, c
+        id = 0
+        if (rows < 1 .or. cols < 1 .or. rows > 100 .or. cols > 75) then
+            st = status_fail(STD_ERR_ARGUMENT, "a table has 1 to 100 rows and 1 to 75 columns")
+            return
+        end if
+        if (.not. sh_slide_ok(d, slide, k, tree, st)) return
+        id = sh_next_id(d, k)
+        col_w = (2 * d%slide_w / 3) / cols
+        cx = col_w * cols
+        cy = 370840_int64 * rows
+        x = (d%slide_w - cx) / 2
+        y = max(0_int64, (d%slide_h - cy) / 2)
+        edges = '<a:lnL w="12700">' // LINE // '</a:lnL><a:lnR w="12700">' // LINE // '</a:lnR>' // &
+            '<a:lnT w="12700">' // LINE // '</a:lnT><a:lnB w="12700">' // LINE // '</a:lnB>'
+        cell = '<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></a:txBody>' // &
+            '<a:tcPr>' // edges // '</a:tcPr></a:tc>'
+        xml = '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="' // itoa(id) // '" name="Table ' // &
+            itoa(id - 1) // '"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr>' // &
+            '<p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="' // itoa(int(x)) // '" y="' // itoa(int(y)) // &
+            '"/><a:ext cx="' // itoa(int(cx)) // '" cy="' // itoa(int(cy)) // '"/></p:xfrm><a:graphic>' // &
+            '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl>' // &
+            '<a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>'
+        do c = 1, cols
+            xml = xml // '<a:gridCol w="' // itoa(int(col_w)) // '"/>'
+        end do
+        xml = xml // '</a:tblGrid>'
+        do r = 1, rows
+            xml = xml // '<a:tr h="370840">' // repeat(cell, cols) // '</a:tr>'
+        end do
+        xml = xml // '</a:tbl></a:graphicData></a:graphic></p:graphicFrame>'
+        call sh_commit(d, k, [sh_patch(d%parts(k)%xml%nodes(tree)%close_lo, d%parts(k)%xml%nodes(tree)%close_lo - 1, &
+            xml)], st)
+    end subroutine pptx_table_add
+
+    module subroutine pptx_picture_add(d, slide, bytes, ext, cx, cy, id, st)
+        !! A picture from `bytes` of an image with file extension `ext` (png,
+        !! jpeg, gif, bmp), stored as a new media part and shown cx by cy EMU
+        !! in the slide's middle, scaled down to fit the slide.
+        class(pptx_t), intent(inout) :: d
+        integer, intent(in) :: slide
+        integer(int8), intent(in) :: bytes(:)
+        character(*), intent(in) :: ext
+        integer(int64), intent(in) :: cx, cy
+        integer, intent(out) :: id
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: media, ctype, rid
+        integer(int64) :: w, h, x, y
+        real :: f
+        integer :: k, tree, n
+        id = 0
+        select case (ext)
+        case ("png")
+            ctype = "image/png"
+        case ("jpg", "jpeg")
+            ctype = "image/jpeg"
+        case ("gif")
+            ctype = "image/gif"
+        case ("bmp")
+            ctype = "image/bmp"
+        case default
+            st = status_fail(STD_ERR_ARGUMENT, "pictures of type " // ext // " are not supported")
+            return
+        end select
+        if (.not. sh_slide_ok(d, slide, k, tree, st)) return
+        n = 0
+        do
+            n = n + 1
+            media = "ppt/media/image" // itoa(n) // "." // ext
+            if (.not. package_has(d%pkg, media)) exit
+        end do
+        call package_replace(d%pkg, media, transfer(bytes, repeat(" ", size(bytes))))
+        call package_add_default(d%pkg, ext, ctype)
+        call package_add_rel(d%pkg, d%parts(k)%name, REL_IMAGE, "../media/image" // itoa(n) // "." // ext, rid)
+        id = sh_next_id(d, k)
+        w = max(1_int64, cx)
+        h = max(1_int64, cy)
+        f = min(1.0, real(d%slide_w) / real(w), real(d%slide_h) / real(h))
+        w = int(w * f, int64)
+        h = int(h * f, int64)
+        x = (d%slide_w - w) / 2
+        y = (d%slide_h - h) / 2
+        call sh_commit(d, k, [sh_patch(d%parts(k)%xml%nodes(tree)%close_lo, d%parts(k)%xml%nodes(tree)%close_lo - 1, &
+            '<p:pic><p:nvPicPr><p:cNvPr id="' // itoa(id) // '" name="Picture ' // itoa(id - 1) // '"/>' // &
+            '<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill>' // &
+            '<a:blip r:embed="' // rid // '"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>' // &
+            sh_xfrm(x, y, w, h, 0.0, .false., .false.) // '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>' // &
+            '</p:spPr></p:pic>')], st)
+    end subroutine pptx_picture_add
 
     module subroutine pptx_shape_set(d, slide, id, spec, st)
         class(pptx_t), intent(inout) :: d

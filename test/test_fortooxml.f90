@@ -11,7 +11,7 @@ program test_fortooxml
     use fortmath_list, only: NOAD_FRAC, NOAD_OP, FIELD_LIST
     use ooxml_sample, only: docx_sample
     use fortdoc_chart
-    use fortdoc, only: SHAPE_CHART, document_t, doc_add_para, doc_add_run, doc_add_block, BLOCK_PARA, doc_add_note
+    use fortdoc, only: SHAPE_CHART, SHAPE_PICTURE, document_t, doc_add_para, doc_add_run, doc_add_block, BLOCK_PARA, doc_add_note
     use fortdoc_edit
     use fortdoc_compare, only: doc_diff
     implicit none
@@ -2134,10 +2134,14 @@ contains
             'relationships">'
         type(zip_writer_t) :: z
         integer(int8), allocatable :: bytes(:)
-        type(pptx_t) :: d
+        type(pptx_t) :: d, e
         type(status_t) :: st
-        integer :: k
+        integer :: k, t, q
         character(len=8) :: names(3) = [character(8) :: "one", "two", "three"]
+        ! a PNG of one green pixel
+        integer(int8), parameter :: PNG(69) = int([-119, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, &
+            0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, -112, 119, 83, -34, 0, 0, 0, 12, 73, 68, 65, 84, 120, -100, 99, &
+            -8, -49, -64, 0, 0, 3, 1, 1, 0, -55, -2, -110, -17, 0, 0, 0, 0, 73, 69, 78, 68, -82, 66, 96, -126], int8)
         call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?><Types ' // &
             'xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ' // &
             'ContentType="application/xml"/><Default Extension="rels" ContentType="application/' // &
@@ -2179,6 +2183,37 @@ contains
         call pptx_slide_new(d, 3, st)
         call check(st%ok() .and. size(d%slides) == 4, "a new slide at the end")
         if (size(d%slides) == 4) call check(size(d%slides(4)%shapes) == 1, "with the layout's title placeholder")
+        ! a table and a picture inserted on the first slide, kept in the file
+        call pptx_table_add(d, 1, 2, 3, k, st)
+        call check(st%ok() .and. k > 0, "a table inserted on a slide")
+        call pptx_picture_add(d, 1, PNG, "png", 914400_int64, 457200_int64, k, st)
+        call check(st%ok() .and. k > 0, "a picture inserted on a slide")
+        call d%save(dir // "/inserts.pptx", st)
+        call pptx_open_file(dir // "/inserts.pptx", e, st)
+        call check(st%ok(), "the deck with them opens again")
+        if (.not. st%ok()) return
+        t = 0
+        do k = 1, size(e%slides(1)%shapes)
+            associate (sh => e%shapes(e%slides(1)%shapes(k)))
+                if (.not. allocated(sh%blocks)) cycle
+                if (size(sh%blocks) == 0) cycle
+                if (e%blocks(sh%blocks(1))%kind == BLOCK_TABLE) t = e%blocks(sh%blocks(1))%index
+            end associate
+        end do
+        call check(t > 0, "its table")
+        if (t > 0) call check(size(e%tables(t)%rows) == 2 .and. size(e%tables(t)%rows(1)%cells) == 3, &
+            "of two rows and three columns")
+        if (t > 0) then
+            ! a row added below the first and one deleted again
+            q = e%blocks(e%tables(t)%rows(1)%cells(1)%blocks(1))%index
+            call e%insert_row(q, .true., st)
+            call check(st%ok() .and. size(e%tables(t)%rows) == 3 .and. size(e%tables(t)%rows(2)%cells) == 3, &
+                "a row inserted into a slide table")
+            q = e%blocks(e%tables(t)%rows(2)%cells(1)%blocks(1))%index
+            call e%delete_row(q, st)
+            call check(st%ok() .and. size(e%tables(t)%rows) == 2, "and deleted")
+        end if
+        call check(count(e%shapes(e%slides(1)%shapes)%kind == SHAPE_PICTURE) == 1, "and its picture")
     end subroutine check_slide_ops
 
     function first_text(d, k) result(t)

@@ -23,7 +23,7 @@ module ooxml_pptx
     implicit none
     private
     public :: pptx_t, pptx_open, pptx_open_file, pptx_slide_move, pptx_slide_delete, pptx_slide_duplicate, &
-        pptx_slide_new
+        pptx_slide_new, pptx_table_add, pptx_picture_add
 
     character(*), parameter :: REL_SLIDE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
     character(*), parameter :: REL_LAYOUT = &
@@ -228,6 +228,21 @@ module ooxml_pptx
             type(status_t), intent(out) :: st
         end subroutine pptx_e_restore
 
+        module subroutine pptx_table_add(d, slide, rows, cols, id, st)
+            class(pptx_t), intent(inout) :: d
+            integer, intent(in) :: slide, rows, cols
+            integer, intent(out) :: id
+            type(status_t), intent(out) :: st
+        end subroutine pptx_table_add
+        module subroutine pptx_picture_add(d, slide, bytes, ext, cx, cy, id, st)
+            class(pptx_t), intent(inout) :: d
+            integer, intent(in) :: slide
+            integer(int8), intent(in) :: bytes(:)
+            character(*), intent(in) :: ext
+            integer(int64), intent(in) :: cx, cy
+            integer, intent(out) :: id
+            type(status_t), intent(out) :: st
+        end subroutine pptx_picture_add
         module subroutine pptx_shape_add(d, slide, spec, id, st)
             class(pptx_t), intent(inout) :: d
             integer, intent(in) :: slide

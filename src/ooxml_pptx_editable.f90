@@ -257,30 +257,155 @@ contains
         character(*), intent(in) :: ext
         integer(int64), intent(in) :: cx, cy
         type(status_t), intent(out) :: st
-        st = status_fail(STD_ERR_ARGUMENT, "pictures on slides are added as shapes, not in text")
+        integer :: id
+        ! a shape of its own on the slide of the place
+        call pptx_picture_add(d, slide_of_para(d, at%para), bytes, ext, cx, cy, id, st)
     end subroutine pptx_e_insert_picture
 
     module subroutine pptx_e_insert_table(d, para, rows, cols, st)
         class(pptx_t), intent(inout) :: d
         integer, intent(in) :: para, rows, cols
         type(status_t), intent(out) :: st
-        st = status_fail(STD_ERR_ARGUMENT, "tables on slides are added as shapes, not in text")
+        integer :: id
+        ! a shape of its own on the paragraph's slide
+        call pptx_table_add(d, slide_of_para(d, para), rows, cols, id, st)
     end subroutine pptx_e_insert_table
 
+    integer function slide_of_para(d, para) result(s)
+        !! The slide that holds paragraph `para`, 0 for none.
+        class(pptx_t), intent(in) :: d
+        integer, intent(in) :: para
+        integer :: j
+        s = 0
+        if (para < 1 .or. para > d%n_paras .or. .not. allocated(d%slide_part)) return
+        do j = 1, size(d%slide_part)
+            if (d%slide_part(j) == d%paras(para)%part) s = j
+        end do
+    end function slide_of_para
+
     module subroutine pptx_e_insert_row(d, para, below, st)
+        !! A row like the paragraph's, its cells empty but formatted as
+        !! theirs, below or above it; the table's frame grows by its height.
         class(pptx_t), intent(inout) :: d
         integer, intent(in) :: para
         logical, intent(in) :: below
         type(status_t), intent(out) :: st
-        st = status_fail(STD_ERR_ARGUMENT, "rows of slide tables are not edited yet")
+        integer :: k, tr, tc, pr, frame_ext, pos
+        integer(int64) :: h
+        character(len=:), allocatable :: row, span
+        if (.not. row_of(d, para, k, tr, frame_ext, st)) return
+        associate (x => d%parts(k)%xml)
+            h = int(num(at(d, k, tr, "h")), int64)
+            row = '<a:tr h="' // itoa(int(h)) // '">'
+            tc = x%nodes(tr)%first
+            do while (tc > 0)
+                if (x%nodes(tc)%kind == XML_ELEMENT) then
+                    if (xml_local(x, tc) == "tc") then
+                        span = ""
+                        if (len(at(d, k, tc, "gridSpan")) > 0) span = span // ' gridSpan="' // &
+                            at(d, k, tc, "gridSpan") // '"'
+                        if (len(at(d, k, tc, "hMerge")) > 0) span = span // ' hMerge="' // &
+                            at(d, k, tc, "hMerge") // '"'
+                        row = row // '<a:tc' // span // '><a:txBody><a:bodyPr/><a:lstStyle/><a:p>' // &
+                            '<a:endParaRPr lang="en-US"/></a:p></a:txBody>'
+                        pr = child(d, k, tc, "tcPr")
+                        if (pr > 0) row = row // x%text(x%nodes(pr)%open_lo:x%nodes(pr)%close_hi)
+                        row = row // '</a:tc>'
+                    end if
+                end if
+                tc = x%nodes(tc)%next
+            end do
+            row = row // '</a:tr>'
+            pos = x%nodes(tr)%open_lo
+            if (below) pos = x%nodes(tr)%close_hi + 1
+            call ed_commit(d, k, [frame_grown(d, k, frame_ext, h), ed_patch(pos, pos - 1, row)], st)
+        end associate
     end subroutine pptx_e_insert_row
 
     module subroutine pptx_e_delete_row(d, para, st)
+        !! The paragraph's row deleted, the table's frame shrunk by its
+        !! height; the last row stays.
         class(pptx_t), intent(inout) :: d
         integer, intent(in) :: para
         type(status_t), intent(out) :: st
-        st = status_fail(STD_ERR_ARGUMENT, "rows of slide tables are not edited yet")
+        integer :: k, tr, frame_ext, n, c
+        integer(int64) :: h
+        if (.not. row_of(d, para, k, tr, frame_ext, st)) return
+        associate (x => d%parts(k)%xml)
+            n = 0
+            c = x%nodes(x%nodes(tr)%parent)%first
+            do while (c > 0)
+                if (x%nodes(c)%kind == XML_ELEMENT) then
+                    if (xml_local(x, c) == "tr") n = n + 1
+                end if
+                c = x%nodes(c)%next
+            end do
+            if (n <= 1) then
+                st = status_fail(STD_ERR_ARGUMENT, "a table keeps its last row")
+                return
+            end if
+            h = int(num(at(d, k, tr, "h")), int64)
+            call ed_commit(d, k, [frame_grown(d, k, frame_ext, -h), &
+                ed_patch(x%nodes(tr)%open_lo, x%nodes(tr)%close_hi, "")], st)
+        end associate
     end subroutine pptx_e_delete_row
+
+    logical function row_of(d, para, k, tr, frame_ext, st) result(ok)
+        !! The table row (a:tr) of a cell's paragraph and the a:ext of its
+        !! graphic frame's p:xfrm (0 where there is none), in part k.
+        class(pptx_t), intent(in) :: d
+        integer, intent(in) :: para
+        integer, intent(out) :: k, tr, frame_ext
+        type(status_t), intent(out) :: st
+        integer :: n, frame, xf
+        ok = .false.
+        tr = 0
+        frame_ext = 0
+        k = 0
+        if (.not. ed_para_ok(d, para, st)) return
+        k = d%paras(para)%part
+        associate (x => d%parts(k)%xml)
+            n = d%paras(para)%node
+            do while (n > 0)
+                if (x%nodes(n)%kind == XML_ELEMENT) then
+                    if (xml_local(x, n) == "tr") exit
+                end if
+                n = x%nodes(n)%parent
+            end do
+            if (n == 0) then
+                st = status_fail(STD_ERR_ARGUMENT, "the paragraph is in no table")
+                return
+            end if
+            tr = n
+            frame = n
+            do while (frame > 0)
+                if (x%nodes(frame)%kind == XML_ELEMENT) then
+                    if (xml_local(x, frame) == "graphicFrame") exit
+                end if
+                frame = x%nodes(frame)%parent
+            end do
+            if (frame > 0) then
+                xf = child(d, k, frame, "xfrm")
+                if (xf > 0) frame_ext = child(d, k, xf, "ext")
+            end if
+        end associate
+        ok = .true.
+    end function row_of
+
+    type(xml_patch_t) function frame_grown(d, k, ext, dh) result(p)
+        !! The frame's a:ext with its height changed by dh EMU (no change
+        !! where there is no frame).
+        class(pptx_t), intent(in) :: d
+        integer, intent(in) :: k, ext
+        integer(int64), intent(in) :: dh
+        integer(int64) :: cx, cy
+        p = ed_patch(1, 0, "")
+        if (ext == 0) return
+        cx = int(num(at(d, k, ext, "cx")), int64)
+        cy = max(0_int64, int(num(at(d, k, ext, "cy")), int64) + dh)
+        p = ed_patch(d%parts(k)%xml%nodes(ext)%open_lo, d%parts(k)%xml%nodes(ext)%close_hi, &
+            '<a:ext cx="' // itoa(int(cx)) // '" cy="' // itoa(int(cy)) // '"/>')
+    end function frame_grown
 
     module subroutine pptx_e_save(d, path, st)
         class(pptx_t), intent(in) :: d
