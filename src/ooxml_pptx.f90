@@ -1350,6 +1350,9 @@ contains
             end if
         end if
         if (xml_has_attr(d%parts(k)%xml, rpr, "spc")) rp%spacing = nint(num(at(d, k, rpr, "spc")) / 5)
+        ! the text's language, for spelling and hyphenation
+        v = at(d, k, rpr, "lang")
+        if (len(v) > 0) rp%lang = v
         ! a text shadow; an empty effect list removes an inherited one
         c = child(d, k, rpr, "effectLst")
         if (c > 0) then
