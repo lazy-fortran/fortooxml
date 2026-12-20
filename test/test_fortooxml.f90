@@ -1826,7 +1826,12 @@ contains
             '<a:blip r:embed="rId1"><a:alphaModFix amt="36000"/></a:blip><a:stretch/></a:blipFill></p:spPr>' // &
             '<p:style><a:lnRef idx="0"><a:srgbClr val="000000"/></a:lnRef><a:fillRef idx="1"><a:srgbClr ' // &
             'val="0000FF"/></a:fillRef><a:effectRef idx="0"><a:srgbClr val="000000"/></a:effectRef><a:fontRef ' // &
-            'idx="minor"><a:srgbClr val="000000"/></a:fontRef></p:style></p:sp></p:spTree></p:cSld></p:sld>'))
+            'idx="minor"><a:srgbClr val="000000"/></a:fontRef></p:style></p:sp>' // &
+            '<p:sp><p:nvSpPr><p:cNvPr id="8" name="Raised"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>' // &
+            '<a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill>' // &
+            '<a:srgbClr val="FFFFFF"/></a:solidFill><a:effectLst><a:outerShdw blurRad="50800" dist="38100" ' // &
+            'dir="2700000" sx="102000" sy="98000"><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr>' // &
+            '</a:outerShdw></a:effectLst></p:spPr></p:sp></p:spTree></p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/_rels/slide2.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
             'Type="' // RELS // 'image" Target="../media/sky.png"/></Relationships>'))
         call zip_finish(z, bytes)
@@ -1873,8 +1878,14 @@ contains
             if (allocated(g%alphas)) call check(all(g%alphas == [100000, 0]), "each stop's opacity")
         end associate
         call check(d%shapes(d%slides(2)%shapes(2))%fill_alpha == 40000, "a see-through fill's opacity")
-        call check(size(d%slides(2)%shapes) == 5, "two embedded objects and a picture-filled shape")
-        if (size(d%slides(2)%shapes) /= 5) return
+        call check(size(d%slides(2)%shapes) == 6, "two embedded objects, a picture-filled and a raised shape")
+        if (size(d%slides(2)%shapes) /= 6) return
+        associate (sh => d%shapes(d%slides(2)%shapes(6))%shadow)
+            call check(sh%color == 0 .and. sh%alpha == 40000 .and. abs(sh%blur - 4.0) < 1e-4 .and. &
+                abs(sh%dist - 3.0) < 1e-4 .and. abs(sh%dir - 45.0) < 1e-4 .and. abs(sh%sx - 1.02) < 1e-4 .and. &
+                abs(sh%sy - 0.98) < 1e-4, "an outer shadow's colour, opacity, blur, distance, direction and size")
+        end associate
+        call check(d%shapes(d%slides(2)%shapes(5))%shadow%color == -1, "no shadow without one")
         call check(d%shapes(d%slides(2)%shapes(5))%fill == -1 .and. d%shapes(d%slides(2)%shapes(5))%alpha == 36000, &
             "a picture fill replaces the style's colour fill, so a faded picture shows no colour behind it")
         call check(d%shapes(d%slides(2)%shapes(3))%image == "ppt/media/sky.png" .and. &
@@ -1944,7 +1955,9 @@ contains
             '<a:p><a:pPr><a:buAutoNum type="arabicParenR" startAt="3"/></a:pPr><a:r><a:t>five</a:t></a:r></a:p>' // &
             '<a:p><a:pPr><a:buAutoNum type="arabicParenR" startAt="3"/></a:pPr></a:p>' // &
             '<a:p><a:pPr><a:buAutoNum type="arabicParenR" startAt="3"/></a:pPr><a:r><a:t>six</a:t></a:r></a:p>' // &
-            '<a:p><a:pPr><a:buNone/><a:tabLst><a:tab pos="1270000" algn="r"/></a:tabLst></a:pPr><a:r><a:t>a' // &
+            '<a:p><a:pPr><a:buNone/><a:tabLst><a:tab pos="1270000" algn="r"/></a:tabLst></a:pPr><a:r><a:rPr>' // &
+            '<a:effectLst><a:outerShdw dist="38100" dir="5400000"><a:srgbClr val="FF0000"/></a:outerShdw>' // &
+            '</a:effectLst></a:rPr><a:t>a' // &
             achar(9) // 'b' // achar(13) // achar(10) // 'c</a:t></a:r></a:p>' // &
             '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/_rels/slide1.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
@@ -1978,6 +1991,8 @@ contains
             .and. d%paras(q)%pp%n_tabs == 1 .and. d%paras(q)%pp%tab_pos(1) == 2000 .and. &
             d%paras(q)%pp%tab_kind(1) == TAB_RIGHT .and. d%default_tab == 720, &
             "a tab and a line feed in a run as tab and break runs, to the paragraph's stops and the deck's default ones")
+        call check(d%runs(b)%rp%shadow == int(z'FF0000') .and. d%runs(b)%rp%shadow_dx == 0 .and. &
+            d%runs(b)%rp%shadow_dy == 300, "a run's text shadow three points below it")
     end subroutine check_slide_numbers
 
     subroutine check_slide_builds()
