@@ -1823,7 +1823,8 @@ contains
             '</a:graphicData></a:graphic></p:graphicFrame></mc:Fallback></mc:AlternateContent>' // &
             '<p:sp><p:nvSpPr><p:cNvPr id="7" name="Banner"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>' // &
             '<a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/><a:blipFill>' // &
-            '<a:blip r:embed="rId1"><a:alphaModFix amt="36000"/></a:blip><a:stretch/></a:blipFill></p:spPr>' // &
+            '<a:blip r:embed="rId1"><a:alphaModFix amt="36000"/><a:duotone><a:srgbClr val="000080"/>' // &
+            '<a:srgbClr val="FFFF00"/></a:duotone></a:blip><a:stretch/></a:blipFill></p:spPr>' // &
             '<p:style><a:lnRef idx="0"><a:srgbClr val="000000"/></a:lnRef><a:fillRef idx="1"><a:srgbClr ' // &
             'val="0000FF"/></a:fillRef><a:effectRef idx="0"><a:srgbClr val="000000"/></a:effectRef><a:fontRef ' // &
             'idx="minor"><a:srgbClr val="000000"/></a:fontRef></p:style></p:sp>' // &
@@ -1888,6 +1889,8 @@ contains
         call check(d%shapes(d%slides(2)%shapes(5))%shadow%color == -1, "no shadow without one")
         call check(d%shapes(d%slides(2)%shapes(5))%fill == -1 .and. d%shapes(d%slides(2)%shapes(5))%alpha == 36000, &
             "a picture fill replaces the style's colour fill, so a faded picture shows no colour behind it")
+        call check(all(d%shapes(d%slides(2)%shapes(5))%duotone == [int(z'000080'), int(z'FFFF00')]), &
+            "a picture's duotone")
         call check(d%shapes(d%slides(2)%shapes(3))%image == "ppt/media/sky.png" .and. &
             d%shapes(d%slides(2)%shapes(4))%image == "ppt/media/sky.png", &
             "embedded objects as their pictures, also from a fallback")
@@ -1947,7 +1950,7 @@ contains
             '</p:sp>' // &
             '<p:sp><p:nvSpPr><p:cNvPr id="4" name="List"/><p:cNvSpPr/><p:nvPr><p:ph sz="half" idx="2"/>' // &
             '</p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="4572000" cy="4572000"/>' // &
-            '</a:xfrm></p:spPr><p:txBody><a:bodyPr/>' // &
+            '</a:xfrm></p:spPr><p:txBody><a:bodyPr vert="vert270" numCol="2" spcCol="91440"/>' // &
             '<a:p><a:pPr><a:buAutoNum type="arabicParenR" startAt="3"/></a:pPr><a:r><a:rPr sz="1100" b="1"/>' // &
             '<a:t>three</a:t></a:r></a:p>' // &
             '<a:p><a:pPr><a:buAutoNum type="arabicParenR" startAt="3"/></a:pPr><a:r><a:t>four</a:t></a:r></a:p>' // &
@@ -1959,9 +1962,14 @@ contains
             '<a:effectLst><a:outerShdw dist="38100" dir="5400000"><a:srgbClr val="FF0000"/></a:outerShdw>' // &
             '</a:effectLst></a:rPr><a:t>a' // &
             achar(9) // 'b' // achar(13) // achar(10) // 'c</a:t></a:r></a:p>' // &
-            '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
+            '</p:txBody></p:sp></p:spTree></p:cSld><p:transition spd="slow"><p:fade/></p:transition></p:sld>'))
+        call zip_add(z, "ppt/notesSlides/notesSlide1.xml", str_to_bytes('<p:notes ' // NSP // '><p:cSld><p:spTree>' // &
+            TREE // '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr/><p:nvPr><p:ph type="body" ' // &
+            'idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:t>Say hello</a:t></a:r>' // &
+            '</a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>'))
         call zip_add(z, "ppt/slides/_rels/slide1.xml.rels", str_to_bytes(PKG // '<Relationship Id="rId1" ' // &
-            'Type="' // RELS // 'slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>'))
+            'Type="' // RELS // 'slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship ' // &
+            'Id="rId2" Type="' // RELS // 'notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>'))
         call zip_finish(z, bytes)
         call pptx_open(bytes, d, st)
         call check(st%ok(), "a slide with numbered paragraphs opens")
@@ -1981,6 +1989,14 @@ contains
             "a number in its first run's weight and size")
         call check(trim(d%paras(q)%label_suffix) == "margin", &
             "a slide's text at its margin or right after its label, not at the next tab stop")
+        call check(d%shapes(sh)%text_turn == 270 .and. d%shapes(sh)%columns == 2 .and. &
+            d%shapes(sh)%column_gap == 91440, "text turned counterclockwise in two columns")
+        call check(d%slides(1)%transition == "fade" .and. d%slides(1)%transition_ms == 1000, "a slow fade")
+        call check(size(d%slides(1)%notes) == 1, "the slide's notes")
+        if (size(d%slides(1)%notes) == 1) then
+            q = d%blocks(d%slides(1)%notes(1))%index
+            call check(d%runs(d%paras(q)%first_run)%text == "Say hello", "the notes' text")
+        end if
         call check(d%shapes(sh)%anchor == ANCHOR_TOP, "a placeholder anchored as the master's of its type")
         call check(d%shapes(d%slides(1)%shapes(size(d%slides(1)%shapes) - 1))%anchor == ANCHOR_TOP, &
             "an orphan placeholder (idx 4294967295) from the master, not the layout")
