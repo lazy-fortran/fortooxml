@@ -12,7 +12,8 @@ module ooxml_pptx
     use iso_fortran_env, only: int8, int64
     use fortstd, only: status_t, status_fail, STD_ERR_FORMAT, read_file, utf8_encode
     use fortstd_xml, only: xml_doc_t, xml_parse, xml_attr, xml_has_attr, xml_local, xml_content, XML_ELEMENT
-    use ooxml_package, only: package_t, package_open, package_part, package_rels, package_main, rel_t
+    use ooxml_package, only: package_t, package_open, package_part, package_rels, package_main, rel_t, &
+        package_replace, package_has, package_add_rel, package_add_override, rels_name
     use fortdoc
     use ooxml_docx, only: bullet, symbol_unicode
     use ooxml_chart, only: chart_read
@@ -21,7 +22,8 @@ module ooxml_pptx
     use ooxml_omml, only: omml_list
     implicit none
     private
-    public :: pptx_t, pptx_open, pptx_open_file
+    public :: pptx_t, pptx_open, pptx_open_file, pptx_slide_move, pptx_slide_delete, pptx_slide_duplicate, &
+        pptx_slide_new
 
     character(*), parameter :: REL_SLIDE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
     character(*), parameter :: REL_LAYOUT = &
@@ -296,6 +298,286 @@ contains
             type(pptx_t), intent(out) :: e
         end subroutine clear
     end subroutine pptx_reload
+
+    subroutine slide_list(d, pres, x, ids, st)
+        !! The presentation part's name, its XML and its p:sldId elements in
+        !! order.
+        type(pptx_t), intent(inout) :: d
+        character(len=:), allocatable, intent(out) :: pres
+        type(xml_doc_t), intent(out) :: x
+        integer, allocatable, intent(out) :: ids(:)
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: text
+        integer :: lst, e
+        allocate (ids(0))
+        call package_main(d%pkg, pres, st)
+        if (.not. st%ok()) return
+        call package_part(d%pkg, pres, text, st)
+        if (.not. st%ok()) return
+        call xml_parse(text, x, st)
+        if (.not. st%ok()) return
+        lst = 0
+        e = x%nodes(x%root)%first
+        do while (e > 0)
+            if (x%nodes(e)%kind == XML_ELEMENT) then
+                if (xml_local(x, e) == "sldIdLst") lst = e
+            end if
+            e = x%nodes(e)%next
+        end do
+        if (lst == 0) return
+        e = x%nodes(lst)%first
+        do while (e > 0)
+            if (x%nodes(e)%kind == XML_ELEMENT) then
+                if (xml_local(x, e) == "sldId") ids = [ids, e]
+            end if
+            e = x%nodes(e)%next
+        end do
+    end subroutine slide_list
+
+    function element_text(x, e) result(t)
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: e
+        character(len=:), allocatable :: t
+        t = x%text(x%nodes(e)%open_lo:x%nodes(e)%close_hi)
+    end function element_text
+
+    subroutine pptx_slide_move(d, from, to, st)
+        !! Slide `from` moved to place `to` (both counted from 1).
+        type(pptx_t), intent(inout) :: d
+        integer, intent(in) :: from, to
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: pres, list
+        type(xml_doc_t) :: x
+        integer, allocatable :: ids(:), order(:)
+        integer :: k
+        call slide_list(d, pres, x, ids, st)
+        if (.not. st%ok()) return
+        if (from < 1 .or. from > size(ids) .or. to < 1 .or. to > size(ids)) then
+            st = status_fail(STD_ERR_FORMAT, "no such slide")
+            return
+        end if
+        if (from == to) return
+        order = [(k, k = 1, size(ids))]
+        order = [pack(order, order /= from)]
+        order = [order(:to - 1), from, order(to:)]
+        list = ""
+        do k = 1, size(order)
+            list = list // element_text(x, ids(order(k)))
+        end do
+        call package_replace(d%pkg, pres, x%text(:x%nodes(ids(1))%open_lo - 1) // list // &
+            x%text(x%nodes(ids(size(ids)))%close_hi + 1:))
+        call pptx_reload(d, st)
+    end subroutine pptx_slide_move
+
+    subroutine pptx_slide_delete(d, k, st)
+        !! Slide k taken out of the presentation, with its relationship.
+        type(pptx_t), intent(inout) :: d
+        integer, intent(in) :: k
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: pres, rid, rels_text
+        type(xml_doc_t) :: x, r
+        integer, allocatable :: ids(:)
+        integer :: e
+        call slide_list(d, pres, x, ids, st)
+        if (.not. st%ok()) return
+        if (k < 1 .or. k > size(ids) .or. size(ids) < 2) then
+            st = status_fail(STD_ERR_FORMAT, "no such slide, or the last one")
+            return
+        end if
+        rid = xml_attr(x, ids(k), "r:id")
+        call package_replace(d%pkg, pres, x%text(:x%nodes(ids(k))%open_lo - 1) // &
+            x%text(x%nodes(ids(k))%close_hi + 1:))
+        call package_part(d%pkg, rels_name(pres), rels_text, st)
+        if (st%ok()) then
+            call xml_parse(rels_text, r, st)
+            if (st%ok()) then
+                do e = 1, size(r%nodes)
+                    if (r%nodes(e)%kind /= XML_ELEMENT) cycle
+                    if (xml_attr(r, e, "Id") /= rid) cycle
+                    call package_replace(d%pkg, rels_name(pres), r%text(:r%nodes(e)%open_lo - 1) // &
+                        r%text(r%nodes(e)%close_hi + 1:))
+                    exit
+                end do
+            end if
+        end if
+        call pptx_reload(d, st)
+    end subroutine pptx_slide_delete
+
+    subroutine pptx_slide_duplicate(d, k, st)
+        !! A copy of slide k right after it (without its speaker notes).
+        type(pptx_t), intent(inout) :: d
+        integer, intent(in) :: k
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: pres, part, rels_text, body, rid
+        type(xml_doc_t) :: x, r
+        integer, allocatable :: ids(:)
+        integer :: e
+        call slide_list(d, pres, x, ids, st)
+        if (.not. st%ok()) return
+        if (k < 1 .or. k > size(ids)) then
+            st = status_fail(STD_ERR_FORMAT, "no such slide")
+            return
+        end if
+        part = target(d, part_of(d, pres, st), xml_attr(x, ids(k), "r:id"))
+        call package_part(d%pkg, part, body, st)
+        if (.not. st%ok()) return
+        ! the copy's relationships, its notes page left out
+        call package_part(d%pkg, rels_name(part), rels_text, st)
+        if (st%ok()) then
+            call xml_parse(rels_text, r, st)
+            if (st%ok()) then
+                do e = 1, size(r%nodes)
+                    if (r%nodes(e)%kind /= XML_ELEMENT) cycle
+                    if (index(xml_attr(r, e, "Type"), "/notesSlide") == 0) cycle
+                    rels_text = r%text(:r%nodes(e)%open_lo - 1) // r%text(r%nodes(e)%close_hi + 1:)
+                    exit
+                end do
+            end if
+        else
+            rels_text = ""
+        end if
+        call new_slide_part(d, pres, x, ids, k, body, rels_text, rid, st)
+    end subroutine pptx_slide_duplicate
+
+    subroutine pptx_slide_new(d, after, st)
+        !! A new slide after slide `after` (0: first) on that slide's layout
+        !! (else the master's first), with the layout's placeholders empty.
+        type(pptx_t), intent(inout) :: d
+        integer, intent(in) :: after
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: pres, part, layout, body, shapes, rels_text, rid, ltext
+        type(xml_doc_t) :: x, l
+        integer, allocatable :: ids(:)
+        integer :: e, lp, ph, nv, n
+        character(len=12) :: num
+        call slide_list(d, pres, x, ids, st)
+        if (.not. st%ok()) return
+        if (after < 0 .or. after > size(ids) .or. size(ids) == 0) then
+            st = status_fail(STD_ERR_FORMAT, "no such slide")
+            return
+        end if
+        part = target(d, part_of(d, pres, st), xml_attr(x, ids(max(1, after)), "r:id"))
+        lp = part_of(d, part, st)
+        layout = target(d, lp, "", REL_LAYOUT)
+        if (len(layout) == 0) then
+            st = status_fail(STD_ERR_FORMAT, "the slide has no layout")
+            return
+        end if
+        ! the layout's placeholders, empty
+        call package_part(d%pkg, layout, ltext, st)
+        if (.not. st%ok()) return
+        call xml_parse(ltext, l, st)
+        if (.not. st%ok()) return
+        shapes = ""
+        n = 1
+        do e = 1, size(l%nodes)
+            if (l%nodes(e)%kind /= XML_ELEMENT) cycle
+            if (xml_local(l, e) /= "sp") cycle
+            nv = 0
+            ph = 0
+            do lp = e, size(l%nodes)
+                if (l%nodes(lp)%kind /= XML_ELEMENT) cycle
+                if (l%nodes(lp)%open_lo > l%nodes(e)%close_hi) exit
+                if (xml_local(l, lp) == "ph" .and. ph == 0) ph = lp
+                if (xml_local(l, lp) == "nvSpPr" .and. nv == 0) nv = lp
+            end do
+            if (ph == 0 .or. nv == 0) cycle
+            select case (xml_attr(l, ph, "type"))
+            case ("dt", "ftr", "sldNum")
+                cycle
+            end select
+            n = n + 1
+            write (num, '(i0)') n
+            shapes = shapes // '<p:sp><p:nvSpPr><p:cNvPr id="' // trim(num) // '" name="' // &
+                xml_attr(l, first_child(l, nv, "cNvPr"), "name") // '"/><p:cNvSpPr><a:spLocks noGrp="1"/>' // &
+                '</p:cNvSpPr><p:nvPr>' // element_text(l, ph) // '</p:nvPr></p:nvSpPr><p:spPr/><p:txBody>' // &
+                '<a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr/></a:p></p:txBody></p:sp>'
+        end do
+        body = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.' // &
+            'openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/' // &
+            '2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld>' // &
+            '<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' // &
+            shapes // '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>'
+        rels_text = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://' // &
+            'schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' // REL_LAYOUT // &
+            '" Target="../slideLayouts/' // layout(index(layout, "/", back=.true.) + 1:) // '"/></Relationships>'
+        call new_slide_part(d, pres, x, ids, after, body, rels_text, rid, st)
+    contains
+        integer function first_child(doc, node, local) result(c)
+            type(xml_doc_t), intent(in) :: doc
+            integer, intent(in) :: node
+            character(*), intent(in) :: local
+            c = doc%nodes(node)%first
+            do while (c > 0)
+                if (doc%nodes(c)%kind == XML_ELEMENT) then
+                    if (xml_local(doc, c) == local) return
+                end if
+                c = doc%nodes(c)%next
+            end do
+        end function first_child
+    end subroutine pptx_slide_new
+
+    subroutine new_slide_part(d, pres, x, ids, after, body, rels_text, rid, st)
+        !! A slide part with `body` and `rels_text` under a free name,
+        !! listed after slide `after` (0: first).
+        type(pptx_t), intent(inout) :: d
+        character(*), intent(in) :: pres, body, rels_text
+        type(xml_doc_t), intent(in) :: x
+        integer, intent(in) :: ids(:), after
+        character(len=:), allocatable, intent(out) :: rid
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: name, entry
+        character(len=12) :: num
+        integer :: n, top, k
+        n = size(ids)
+        do
+            n = n + 1
+            write (num, '(i0)') n
+            name = "ppt/slides/slide" // trim(num) // ".xml"
+            if (.not. package_has(d%pkg, name)) exit
+        end do
+        call package_replace(d%pkg, name, body)
+        if (len(rels_text) > 0) call package_replace(d%pkg, rels_name(name), rels_text)
+        call package_add_override(d%pkg, name, "application/vnd.openxmlformats-officedocument.presentationml.slide+xml")
+        call package_add_rel(d%pkg, pres, REL_SLIDE, "slides/slide" // trim(num) // ".xml", rid)
+        top = 255
+        do k = 1, size(ids)
+            top = max(top, int(num_of(xml_attr(x, ids(k), "id"))))
+        end do
+        write (num, '(i0)') top + 1
+        entry = '<p:sldId id="' // trim(num) // '" r:id="' // rid // '"/>'
+        ! the presentation part as the relationship left it, the entry added
+        call slide_insert_entry(d, pres, after, entry, st)
+        if (.not. st%ok()) return
+        call pptx_reload(d, st)
+    end subroutine new_slide_part
+
+    subroutine slide_insert_entry(d, pres, after, entry, st)
+        type(pptx_t), intent(inout) :: d
+        character(*), intent(in) :: pres, entry
+        integer, intent(in) :: after
+        type(status_t), intent(out) :: st
+        character(len=:), allocatable :: p
+        type(xml_doc_t) :: x
+        integer, allocatable :: ids(:)
+        call slide_list(d, p, x, ids, st)
+        if (.not. st%ok()) return
+        if (after == 0) then
+            call package_replace(d%pkg, pres, x%text(:x%nodes(ids(1))%open_lo - 1) // entry // &
+                x%text(x%nodes(ids(1))%open_lo:))
+        else
+            call package_replace(d%pkg, pres, x%text(:x%nodes(ids(after))%close_hi) // entry // &
+                x%text(x%nodes(ids(after))%close_hi + 1:))
+        end if
+    end subroutine slide_insert_entry
+
+    real(8) function num_of(s) result(v)
+        character(*), intent(in) :: s
+        integer :: ios
+        v = 0
+        read (s, *, iostat=ios) v
+        if (ios /= 0) v = 0
+    end function num_of
 
     subroutine pptx_load(d, st)
         !! The model of the package d%pkg.
