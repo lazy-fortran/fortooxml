@@ -30,6 +30,8 @@ module ooxml_pptx
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster"
     character(*), parameter :: REL_NOTES = &
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide"
+    character(*), parameter :: REL_PRESPROPS = &
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/presProps"
     character(*), parameter :: REL_THEME = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme"
     integer, parameter :: EMU_PER_TWIP = 635
 
@@ -323,6 +325,13 @@ contains
             if (xml_has_attr(d%parts(pres)%xml, c, "defTabSz")) &
                 d%default_tab = nint(num(at(d, pres, c, "defTabSz")) / EMU_PER_TWIP)
         end if
+        ! a show that loops (presProps' showPr)
+        j = part_of(d, target(d, pres, "", REL_PRESPROPS), st)
+        if (st%ok() .and. j > 0) then
+            c = child(d, j, d%parts(j)%xml%root, "showPr")
+            d%show_loop = at(d, j, c, "loop") == "1" .or. at(d, j, c, "loop") == "true"
+        end if
+        st = status_t()
         c = child(d, pres, root, "sldIdLst")
         if (c <= 0) return
         k = d%parts(pres)%xml%nodes(c)%first
@@ -1291,8 +1300,9 @@ contains
                     case ("transition")
                         t = e
                     case ("AlternateContent")
-                        c = path(d, s, e, [character(12) :: "Fallback", "transition"])
-                        if (c == 0) c = path(d, s, e, [character(12) :: "Choice", "transition"])
+                        ! the newer transition (p14, p159) where it is given
+                        c = path(d, s, e, [character(12) :: "Choice", "transition"])
+                        if (c == 0) c = path(d, s, e, [character(12) :: "Fallback", "transition"])
                         t = c
                     end select
                 end if
@@ -1310,6 +1320,15 @@ contains
                 end if
                 c = d%parts(s)%xml%nodes(c)%next
             end do
+            if (len(at(d, s, t, "advTm")) > 0) sl%advance_ms = nint(num(at(d, s, t, "advTm")))
+            if (c > 0) then
+                sl%transition_dir = at(d, s, c, "dir")
+                if (len_trim(sl%transition_dir) == 0) sl%transition_dir = at(d, s, c, "orient")
+                ! split: its orientation and whether it opens or closes
+                if (sl%transition == "split") sl%transition_dir = trim(at(d, s, c, "orient")) // "-" // &
+                    trim(at(d, s, c, "dir"))
+                sl%through_black = at(d, s, c, "thruBlk") == "1" .or. at(d, s, c, "thruBlk") == "true"
+            end if
             select case (at(d, s, t, "spd"))
             case ("slow"); sl%transition_ms = 1000
             case ("med"); sl%transition_ms = 750
@@ -1826,7 +1845,8 @@ contains
         type(pptx_t), intent(inout) :: d
         integer, intent(in) :: s, first
         type(slide_t), intent(inout) :: sl
-        integer :: ms, list, g, e, t, j, step, last, tg, rg
+        integer :: ms, list, g, e, t, j, step, last, tg, rg, offset, step_end
+        logical :: clicked
         character(len=:), allocatable :: cls
         ms = 0
         if (child(d, s, d%parts(s)%xml%root, "timing") == 0) return
@@ -1841,22 +1861,35 @@ contains
         list = child(d, s, ms, "childTnLst")
         if (list == 0) return
         step = 0
+        step_end = 0
+        allocate (sl%effects(0))
         g = d%parts(s)%xml%nodes(list)%first
         do while (g > 0)
             if (d%parts(s)%xml%nodes(g)%kind == XML_ELEMENT) then
                 last = subtree_end(d, s, g)
+                clicked = .false.
                 do e = g, last
                     if (d%parts(s)%xml%nodes(e)%kind /= XML_ELEMENT) cycle
                     if (xml_local(d%parts(s)%xml, e) /= "cTn") cycle
                     if (at(d, s, e, "nodeType") == "clickEffect") then
                         step = step + 1
+                        clicked = .true.
                         exit
                     end if
                 end do
+                ! a group without a click follows the effects before it
+                offset = 0
+                if (clicked) then
+                    step_end = 0
+                else
+                    offset = step_end
+                end if
                 do e = g, last
                     if (d%parts(s)%xml%nodes(e)%kind /= XML_ELEMENT) cycle
                     if (xml_local(d%parts(s)%xml, e) /= "cTn") cycle
                     cls = at(d, s, e, "presetClass")
+                    if (cls == "entr" .or. cls == "exit" .or. cls == "emph" .or. cls == "path") &
+                        call effect(e, g, cls)
                     if (cls /= "entr" .and. cls /= "exit") cycle
                     tg = 0
                     do t = e, subtree_end(d, s, e)
@@ -1879,6 +1912,178 @@ contains
         end do
         sl%steps = step
     contains
+        subroutine effect(e, g, cls)
+            !! The effect of cTn e in click group g: one for each shape it
+            !! moves, with its start after the click and what it changes.
+            integer, intent(in) :: e, g
+            character(*), intent(in) :: cls
+            type(effect_t) :: fx
+            type(motion_t), allocatable :: ms(:)
+            integer :: t, tg, rg, b, j, up, p1, p2, ends
+            integer, allocatable :: ids(:)
+            tg = 0
+            rg = 0
+            do t = e, subtree_end(d, s, e)
+                if (d%parts(s)%xml%nodes(t)%kind /= XML_ELEMENT) cycle
+                if (xml_local(d%parts(s)%xml, t) == "spTgt" .and. tg == 0) tg = t
+                if (xml_local(d%parts(s)%xml, t) == "pRg" .and. rg == 0) rg = t
+            end do
+            if (tg == 0) return
+            fx%class = cls
+            fx%preset = nint(num(at(d, s, e, "presetID")))
+            fx%subtype = nint(num(at(d, s, e, "presetSubtype")))
+            fx%step = step
+            ! the delays of the effect and of the groups around it, up to the click's
+            fx%start_ms = offset
+            up = e
+            do while (up > 0 .and. up /= g)
+                if (xml_local(d%parts(s)%xml, up) == "cTn") fx%start_ms = fx%start_ms + delay_of(up)
+                up = d%parts(s)%xml%nodes(up)%parent
+            end do
+            call motions_of(e, ms)
+            call move_alloc(ms, fx%motions)
+            ends = fx%start_ms
+            do j = 1, size(fx%motions)
+                ends = max(ends, fx%start_ms + fx%motions(j)%start_ms + &
+                    nint(fx%motions(j)%dur_ms * fx%motions(j)%repeats * merge(2, 1, fx%motions(j)%reverse)))
+            end do
+            step_end = max(step_end, ends)
+            ids = members(nint(num(at(d, s, tg, "spid"))))
+            do j = first, d%n_shapes
+                if (.not. any(ids == d%shapes(j)%id)) cycle
+                fx%shape = j
+                fx%para_first = 0
+                fx%para_last = 0
+                if (rg > 0 .and. allocated(d%shapes(j)%blocks)) then
+                    p1 = nint(num(at(d, s, rg, "st"))) + 1
+                    p2 = min(nint(num(at(d, s, rg, "end"))) + 1, size(d%shapes(j)%blocks))
+                    if (p1 < 1 .or. p1 > p2) cycle
+                    do b = p1, p2
+                        if (fx%para_first == 0) fx%para_first = d%blocks(d%shapes(j)%blocks(b))%index
+                        fx%para_last = d%blocks(d%shapes(j)%blocks(b))%index
+                    end do
+                end if
+                sl%effects = [sl%effects, fx]
+            end do
+        end subroutine effect
+
+        integer function delay_of(c) result(ms)
+            !! The delay of cTn c's start condition in ms, 0 for a click's.
+            integer, intent(in) :: c
+            integer :: q
+            ms = 0
+            q = child(d, s, c, "stCondLst")
+            if (q > 0) q = child(d, s, q, "cond")
+            if (q > 0) then
+                if (verify(trim(at(d, s, q, "delay")), "0123456789") == 0) ms = nint(num(at(d, s, q, "delay")))
+            end if
+        end function delay_of
+
+        subroutine motions_of(e, ms)
+            !! The behaviours under effect cTn e.
+            integer, intent(in) :: e
+            type(motion_t), allocatable, intent(out) :: ms(:)
+            type(motion_t) :: m
+            integer :: list, b, c, q, v, k
+            character(len=:), allocatable :: name
+            allocate (ms(0))
+            list = child(d, s, e, "childTnLst")
+            if (list == 0) return
+            b = d%parts(s)%xml%nodes(list)%first
+            do while (b > 0)
+                if (d%parts(s)%xml%nodes(b)%kind == XML_ELEMENT) then
+                    m = motion_t()
+                    name = xml_local(d%parts(s)%xml, b)
+                    c = path(d, s, b, [character(8) :: "cBhvr", "cTn"])
+                    if (c > 0) then
+                        m%start_ms = delay_of(c)
+                        if (verify(trim(at(d, s, c, "dur")), "0123456789") == 0) then
+                            m%dur_ms = nint(num(at(d, s, c, "dur")))
+                        else if (at(d, s, c, "dur") == "indefinite") then
+                            m%dur_ms = 1
+                        end if
+                        m%accel = real(num(at(d, s, c, "accel"))) / 100000.0
+                        m%decel = real(num(at(d, s, c, "decel"))) / 100000.0
+                        m%reverse = at(d, s, c, "autoRev") == "1"
+                        if (at(d, s, c, "repeatCount") == "indefinite") then
+                            m%repeats = 1000.0
+                        else if (len(at(d, s, c, "repeatCount")) > 0) then
+                            m%repeats = real(num(at(d, s, c, "repeatCount"))) / 1000.0
+                        end if
+                    end if
+                    q = path(d, s, b, [character(12) :: "cBhvr", "attrNameLst", "attrName"])
+                    if (q > 0) m%attr = xml_content(d%parts(s)%xml, q)
+                    select case (name)
+                    case ("set")
+                        m%kind = "set"
+                        q = child(d, s, child(d, s, b, "to"), "strVal")
+                        if (q == 0) q = child(d, s, child(d, s, b, "to"), "fltVal")
+                        m%times = [0.0]
+                        m%values = [character(80) :: at(d, s, q, "val")]
+                        m%formulas = [character(80) :: ""]
+                    case ("animEffect")
+                        m%kind = "filter"
+                        m%filter = at(d, s, b, "filter")
+                        m%out = at(d, s, b, "transition") == "out"
+                    case ("anim")
+                        m%kind = "anim"
+                        m%discrete = at(d, s, b, "calcmode") == "discrete"
+                        m%from = at(d, s, b, "from")
+                        m%to = at(d, s, b, "to")
+                        m%by = at(d, s, b, "by")
+                        allocate (m%times(0), m%values(0), m%formulas(0))
+                        q = child(d, s, b, "tavLst")
+                        if (q > 0) q = d%parts(s)%xml%nodes(q)%first
+                        do while (q > 0)
+                            if (d%parts(s)%xml%nodes(q)%kind == XML_ELEMENT) then
+                                m%times = [m%times, real(num(at(d, s, q, "tm"))) / 100000.0]
+                                if (len(at(d, s, q, "tm")) == 0) m%times(size(m%times)) = -1.0
+                                v = child(d, s, q, "val")
+                                if (v > 0) v = d%parts(s)%xml%nodes(v)%first
+                                do while (v > 0)
+                                    if (d%parts(s)%xml%nodes(v)%kind == XML_ELEMENT) exit
+                                    v = d%parts(s)%xml%nodes(v)%next
+                                end do
+                                m%values = [character(80) :: m%values, at(d, s, v, "val")]
+                                m%formulas = [character(80) :: m%formulas, at(d, s, q, "fmla")]
+                            end if
+                            q = d%parts(s)%xml%nodes(q)%next
+                        end do
+                        ! key times left out spread evenly
+                        do k = 1, size(m%times)
+                            if (m%times(k) < 0.0) m%times(k) = real(k - 1) / real(max(1, size(m%times) - 1))
+                        end do
+                    case ("animScale")
+                        m%kind = "scale"
+                        m%scale_by = pair(child(d, s, b, "by"))
+                        m%scale_from = pair(child(d, s, b, "from"))
+                        m%scale_to = pair(child(d, s, b, "to"))
+                    case ("animRot")
+                        m%kind = "rotate"
+                        m%turn_by = real(num(at(d, s, b, "by"))) / 60000.0
+                    case ("animMotion")
+                        m%kind = "motion"
+                        m%path = at(d, s, b, "path")
+                    case ("animClr")
+                        m%kind = "colour"
+                    case default
+                        m%kind = ""
+                    end select
+                    if (len_trim(m%kind) > 0) ms = [ms, m]
+                end if
+                b = d%parts(s)%xml%nodes(b)%next
+            end do
+        end subroutine motions_of
+
+        function pair(q) result(xy)
+            !! An x and y in thousandths of a percent as shares, -1 if absent.
+            integer, intent(in) :: q
+            real :: xy(2)
+            xy = -1.0
+            if (q == 0) return
+            xy = [real(num(at(d, s, q, "x"))), real(num(at(d, s, q, "y")))] / 100000.0
+        end function pair
+
         subroutine build(spid, entrance, rg)
             !! Shape spid's (or a group's shapes') step, or its paragraphs'.
             integer, intent(in) :: spid, rg
