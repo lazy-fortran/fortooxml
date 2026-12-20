@@ -1797,7 +1797,12 @@ contains
             '<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill><a:hlinkClick r:id=""><a:extLst><a:ext uri="x">' // &
             '<ahyp:hlinkClr xmlns:ahyp="http://schemas.microsoft.com/office/drawing/2018/hyperlinkcolor" ' // &
             'val="tx"/></a:ext></a:extLst></a:hlinkClick></a:rPr><a:t>on</a:t></a:r><a:r><a:rPr><a:sym ' // &
-            'typeface="Wingdings"/></a:rPr><a:t>' // achar(239) // achar(131) // achar(160) // '</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
+            'typeface="Wingdings"/></a:rPr><a:t>' // achar(239) // achar(131) // achar(160) // '</a:t></a:r></a:p>' // &
+            '<a:p><a:r><a:t> </a:t></a:r><a14:m xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">' // &
+            '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r>' // &
+            '</m:oMath></a14:m></a:p><a:p><a:r><a:t>so </a:t></a:r><a14:m xmlns:a14="http://schemas.microsoft.' // &
+            'com/office/drawing/2010/main"><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/' // &
+            '2006/math"><m:r><m:t>y</m:t></m:r></m:oMath></a14:m></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'))
         call zip_add(z, "ppt/slides/slide2.xml", str_to_bytes('<p:sld ' // NSP // '><p:cSld><p:bg><p:bgPr>' // &
             '<a:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:bgPr>' // &
             '</p:bg><p:spTree><p:sp useBgFill="1"><p:nvSpPr><p:cNvPr id="2" name="Cover"/><p:cNvSpPr/>' // &
@@ -1864,8 +1869,9 @@ contains
             "a line break in its own size")
         call check(d%paras(d%blocks(d%shapes(sh)%blocks(1))%index)%label == achar(226) // achar(150) // achar(184), &
             "a Wingdings 3 bullet in the private use area as the triangle it shows")
-        call check(size(d%shapes(sh)%blocks) == 4, "a paragraph of an equation, an empty one and links")
-        if (size(d%shapes(sh)%blocks) /= 4) return
+        call check(size(d%shapes(sh)%blocks) == 6, "a paragraph of an equation, an empty one, links and two more " // &
+            "equations")
+        if (size(d%shapes(sh)%blocks) /= 6) return
         associate (r => d%runs(d%paras(d%blocks(d%shapes(sh)%blocks(4))%index)%first_run:))
             call check(r(1)%rp%underline == 1 .and. r(1)%rp%color == d%theme_colors(11) .and. &
                 r(2)%rp%underline == 1 .and. r(2)%rp%color == int(z'00FF00'), &
@@ -1877,6 +1883,16 @@ contains
         associate (r => d%runs(d%paras(d%blocks(d%shapes(sh)%blocks(2))%index)%first_run))
             call check(r%kind == RUN_MATH .and. r%display .and. r%math > 0 .and. r%text == "cos2" .and. &
                 r%rp%size == 40, "an equation shown apart, in its first run's size, without invisible operators")
+        end associate
+        associate (b => d%shapes(sh)%blocks)
+            if (size(b) == 6) then
+                call check(d%paras(d%blocks(b(5))%index)%pp%align == ALIGN_CENTER .and. .not. &
+                    any(d%runs(d%paras(d%blocks(b(5))%index)%first_run:d%paras(d%blocks(b(5))%index)%first_run + &
+                    d%paras(d%blocks(b(5))%index)%n_runs - 1)%display), "an equation alone in its paragraph centred, " // &
+                    "in its inline style")
+                call check(.not. any(d%runs(d%paras(d%blocks(b(6))%index)%first_run:d%paras(d%blocks(b(6))%index)%first_run &
+                    + d%paras(d%blocks(b(6))%index)%n_runs - 1)%display), "an equation beside words inline")
+            end if
         end associate
         call check(d%slides(2)%background_image == "ppt/media/sky.png", "a picture background")
         ! a shape with nothing to draw is no shape of the slide
@@ -2188,6 +2204,7 @@ contains
         call check(d%shapes(d%slides(1)%shapes(2))%action == "end", "a shape that ends the show")
         q = d%blocks(d%shapes(d%slides(1)%shapes(2))%blocks(1))%index
         call check(d%runs(d%paras(q)%first_run)%link == "url:https://example.org/", "a run linked to a web address")
+        call check(.not. d%para_space_max, "slides add a paragraph's space before to the space after the one above")
     end subroutine check_slide_actions
 
     subroutine check_slide_effects()
