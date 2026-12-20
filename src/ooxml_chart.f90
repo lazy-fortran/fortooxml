@@ -61,6 +61,13 @@ contains
         end if
         plot = find(x, chart, "plotArea")
         if (plot == 0) return
+        ! the plot area placed by hand, from the chart's edges
+        e = find(x, find(x, plot, "layout"), "manualLayout")
+        if (e > 0) then
+            if (val(x, find(x, e, "xMode")) == "edge" .and. val(x, find(x, e, "yMode")) == "edge" .and. &
+                find(x, e, "w") > 0 .and. find(x, e, "h") > 0) c%plot = real([num(val(x, find(x, e, "x"))), &
+                num(val(x, find(x, e, "y"))), num(val(x, find(x, e, "w"))), num(val(x, find(x, e, "h")))])
+        end if
         e = find(x, plot, "spPr")
         if (e > 0) call fill_of(x, e, theme, c%plot_fill, sz)
         first_group = .true.
