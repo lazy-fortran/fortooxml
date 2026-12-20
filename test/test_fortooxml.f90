@@ -3229,6 +3229,15 @@ contains
         theme(5) = int(z'4472C4')
         call chart_read(COLUMN_CHART(), theme, c, st)
         call check(st%ok() .and. c%kind == CHART_COLUMN .and. c%grouping == GROUP_STACKED, "a stacked column chart")
+        call check(all(c%plot == -1.0), "the plot area laid out automatically")
+        call chart_read('<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart>' // &
+            '<c:plotArea><c:layout><c:manualLayout><c:layoutTarget val="inner"/><c:xMode val="edge"/><c:yMode ' // &
+            'val="edge"/><c:x val="0.25"/><c:y val="0.2"/><c:w val="0.5"/><c:h val="0.6"/></c:manualLayout>' // &
+            '</c:layout><c:pieChart><c:ser><c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>1</c:v></c:pt>' // &
+            '</c:numCache></c:numRef></c:val></c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>', &
+            theme, c, st)
+        call check(st%ok() .and. all(abs(c%plot - [0.25, 0.2, 0.5, 0.6]) < 1e-6), "a plot area placed by hand")
+        call chart_read(COLUMN_CHART(), theme, c, st)
         call check(size(c%series) == 2 .and. size(c%categories) == 3, "two series over three categories")
         if (size(c%series) /= 2 .or. size(c%categories) /= 3) return
         call check(c%categories(2)%s == "b" .and. c%series(1)%name == "First" .and. &
