@@ -235,7 +235,8 @@ contains
             '</x:pPrDefault></x:docDefaults>' // &
             '<x:style x:type="paragraph" x:default="1" x:styleId="Normal"><x:name x:val="Normal"/></x:style>' // &
             '<x:style x:type="paragraph" x:styleId="Heading1"><x:name x:val="heading 1"/>' // &
-            '<x:basedOn x:val="Normal"/><x:pPr><x:keepNext/><x:spacing x:before="240" x:after="0"/>' // &
+            '<x:basedOn x:val="Normal"/><x:next x:val="Normal"/><x:pPr><x:keepNext/><x:spacing x:before="240" ' // &
+            'x:after="0"/>' // &
             '<x:outlineLvl x:val="0"/></x:pPr><x:rPr><x:rFonts x:asciiTheme="majorHAnsi"/>' // &
             '<x:color x:val="2F5496"/><x:sz x:val="32"/></x:rPr></x:style>' // &
             '<x:style x:type="paragraph" x:styleId="Heading2"><x:name x:val="heading 2"/>' // &

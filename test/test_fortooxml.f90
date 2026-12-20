@@ -1183,6 +1183,8 @@ contains
         call docx_format(d, edit_place_t(k, first + 3, 0), edit_place_t(k, first + 3, 6), "highlight", "yellow", st)
         call check(trim(d%runs(first + 3)%rp%font) == "Arial" .and. d%runs(first + 3)%rp%color == int(z'FF0000') &
             .and. d%runs(first + 3)%rp%highlight == int(z'FFFF00'), "font family, colour and highlight set")
+        call check(docx_next_style(d, "Heading1") == "Normal" .and. docx_next_style(d, "Heading2") == "Heading2", &
+            "Enter after a heading 1 begins Normal text (w:next), after a style without w:next the same style")
         call docx_para_style(d, k, "Heading1", st)
         call check(st%ok() .and. d%paras(k)%level == 0, "a paragraph style set")
         call docx_para_style(d, k, "", st)
