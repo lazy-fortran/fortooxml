@@ -3428,6 +3428,9 @@ contains
                         r = child(d, k, p, "r")
                         if (r > 0) then
                             call read_rpr(d, k, child(d, k, r, "rPr"), rp)
+                            ! a hyperlink's colour is not the bullet's (PowerPoint)
+                            if (child(d, k, child(d, k, r, "rPr"), "hlinkClick") > 0 .and. &
+                                child(d, k, child(d, k, r, "rPr"), "solidFill") == 0) rp%color = lv%rp%color
                             if (child(d, k, r, "rPr") > 0) then
                                 if (xml_has_attr(d%parts(k)%xml, child(d, k, r, "rPr"), "sz")) &
                                     rp%size = max(2, nint(rp%size * s%font_scale))
