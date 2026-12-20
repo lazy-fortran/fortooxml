@@ -1819,6 +1819,103 @@ contains
         name = at(d, k, c, "name")
     end subroutine nv_props
 
+    subroutine motion_points(path, pts)
+        !! A motion path (M, L, C, Z and their relative forms m, l, c, z; E
+        !! ends it) as points, each curve flattened into 16 lines.
+        character(*), intent(in) :: path
+        real, allocatable, intent(out) :: pts(:, :)
+        real :: cur(2), start(2), c1(2), c2(2), e(2), v(6), t
+        integer :: at, k, need, n
+        character :: op
+        logical :: rel
+        allocate (pts(2, 64))
+        n = 0
+        cur = 0.0
+        start = 0.0
+        at = 1
+        op = "M"
+        do
+            call skip()
+            if (at > len_trim(path)) exit
+            if (index("MLCZEmlcz", path(at:at)) > 0) then
+                op = path(at:at)
+                at = at + 1
+                if (op == "E") exit
+                if (op == "Z" .or. op == "z") then
+                    cur = start
+                    call add(cur)
+                    cycle
+                end if
+            end if
+            rel = op == "m" .or. op == "l" .or. op == "c"
+            need = merge(6, 2, op == "C" .or. op == "c")
+            do k = 1, need
+                if (.not. number(v(k))) exit
+            end do
+            if (k <= need) exit
+            if (rel) v(1:need) = v(1:need) + [(cur, k = 1, need / 2)]
+            select case (op)
+            case ("M", "m")
+                cur = v(1:2)
+                start = cur
+                call add(cur)
+                op = merge("l", "L", rel)
+            case ("L", "l")
+                cur = v(1:2)
+                call add(cur)
+            case ("C", "c")
+                c1 = v(1:2)
+                c2 = v(3:4)
+                e = v(5:6)
+                do k = 1, 16
+                    t = real(k) / 16.0
+                    call add((1.0 - t)**3 * cur + 3.0 * (1.0 - t)**2 * t * c1 + 3.0 * (1.0 - t) * t**2 * c2 + &
+                        t**3 * e)
+                end do
+                cur = e
+            end select
+        end do
+        pts = pts(:, :n)
+    contains
+        subroutine add(q)
+            real, intent(in) :: q(2)
+            real, allocatable :: grown(:, :)
+            if (n == size(pts, 2)) then
+                allocate (grown(2, 2 * n))
+                grown(:, :n) = pts
+                call move_alloc(grown, pts)
+            end if
+            n = n + 1
+            pts(:, n) = q
+        end subroutine add
+
+        logical function number(x)
+            real, intent(out) :: x
+            integer :: s0, ios
+            call skip()
+            s0 = at
+            do while (at <= len(path))
+                if (index("0123456789.-+eE", path(at:at)) == 0) exit
+                if (at > s0 .and. (path(at:at) == "-" .or. path(at:at) == "+")) then
+                    if (path(at - 1:at - 1) /= "e" .and. path(at - 1:at - 1) /= "E") exit
+                end if
+                at = at + 1
+            end do
+            number = at > s0
+            x = 0.0
+            if (.not. number) return
+            read (path(s0:at - 1), *, iostat=ios) x
+            number = ios == 0
+        end function number
+
+        subroutine skip()
+            do while (at <= len(path))
+                if (path(at:at) /= " " .and. path(at:at) /= ",") exit
+                at = at + 1
+            end do
+        end subroutine skip
+    end subroutine motion_points
+
     integer function subtree_end(d, k, x) result(e)
         !! The last node of element x's subtree: nodes are numbered in
         !! document order, so a subtree's nodes follow its element.
@@ -1963,7 +2060,7 @@ contains
                         fx%para_last = d%blocks(d%shapes(j)%blocks(b))%index
                     end do
                 end if
-                sl%effects = [sl%effects, fx]
+                call add_effect(sl%effects, fx)
             end do
         end subroutine effect
 
@@ -2063,17 +2160,45 @@ contains
                         m%turn_by = real(num(at(d, s, b, "by"))) / 60000.0
                     case ("animMotion")
                         m%kind = "motion"
-                        m%path = at(d, s, b, "path")
+                        call motion_points(at(d, s, b, "path"), m%path)
                     case ("animClr")
                         m%kind = "colour"
                     case default
                         m%kind = ""
                     end select
-                    if (len_trim(m%kind) > 0) ms = [ms, m]
+                    if (len_trim(m%kind) > 0) call add_motion(ms, m)
                 end if
                 b = d%parts(s)%xml%nodes(b)%next
             end do
         end subroutine motions_of
+
+        subroutine add_motion(list, m)
+            !! m after the list's motions (grown by moving, each copied by
+            !! assignment).
+            type(motion_t), allocatable, intent(inout) :: list(:)
+            type(motion_t), intent(in) :: m
+            type(motion_t), allocatable :: grown(:)
+            integer :: k
+            allocate (grown(size(list) + 1))
+            do k = 1, size(list)
+                grown(k) = list(k)
+            end do
+            grown(size(grown)) = m
+            call move_alloc(grown, list)
+        end subroutine add_motion
+
+        subroutine add_effect(list, fx)
+            type(effect_t), allocatable, intent(inout) :: list(:)
+            type(effect_t), intent(in) :: fx
+            type(effect_t), allocatable :: grown(:)
+            integer :: k
+            allocate (grown(size(list) + 1))
+            do k = 1, size(list)
+                grown(k) = list(k)
+            end do
+            grown(size(grown)) = fx
+            call move_alloc(grown, list)
+        end subroutine add_effect
 
         function pair(q) result(xy)
             !! An x and y in thousandths of a percent as shares, -1 if absent.

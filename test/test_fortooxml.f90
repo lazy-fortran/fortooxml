@@ -2094,7 +2094,8 @@ contains
         !! A slide pushed in upwards that goes on by itself after three
         !! seconds, in a show that loops: on the first click a shape flies
         !! in from the bottom, and after it, without a click, it fades out
-        !! a quarter second after the fly ends.
+        !! a quarter second after the fly ends; on the second it moves
+        !! along a line and a curve.
         use fortstd, only: str_to_bytes
         use fortzip, only: zip_writer_t, zip_add, zip_finish
         character(*), parameter :: NSP = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' // &
@@ -2143,8 +2144,13 @@ contains
             'presetClass="exit" nodeType="afterEffect"><p:childTnLst><p:animEffect transition="out" ' // &
             'filter="fade"><p:cBhvr><p:cTn id="11" dur="400"/><p:tgtEl><p:spTgt spid="2"/></p:tgtEl></p:cBhvr>' // &
             '</p:animEffect></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst>' // &
-            '</p:cTn></p:par></p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst>' // &
-            '</p:timing></p:sld>'))
+            '</p:cTn></p:par><p:par><p:cTn id="12" fill="hold"><p:stCondLst><p:cond delay="indefinite"/>' // &
+            '</p:stCondLst><p:childTnLst><p:par><p:cTn id="13"><p:childTnLst><p:par><p:cTn id="14" ' // &
+            'presetID="0" presetClass="path" nodeType="clickEffect"><p:childTnLst><p:animMotion origin="layout" ' // &
+            'path="M 0 0 L 0.25 0 C 0.25 0.1 0.25 0.1 0.25 0.2 E"><p:cBhvr><p:cTn id="15" dur="2000"/><p:tgtEl>' // &
+            '<p:spTgt spid="2"/></p:tgtEl></p:cBhvr></p:animMotion></p:childTnLst></p:cTn></p:par>' // &
+            '</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq>' // &
+            '</p:childTnLst></p:cTn></p:par></p:tnLst></p:timing></p:sld>'))
         call zip_finish(z, bytes)
         call pptx_open(bytes, d, st)
         call check(st%ok(), "a slide with effects opens")
@@ -2153,8 +2159,16 @@ contains
         call check(d%slides(1)%transition == "push" .and. d%slides(1)%transition_dir == "u" .and. &
             d%slides(1)%transition_ms == 750 .and. d%slides(1)%advance_ms == 3000, &
             "pushed up in 750 ms, on after three seconds")
-        call check(size(d%slides(1)%effects) == 2, "two effects")
-        if (size(d%slides(1)%effects) /= 2) return
+        call check(size(d%slides(1)%effects) == 3, "three effects")
+        if (size(d%slides(1)%effects) /= 3) return
+        associate (path => d%slides(1)%effects(3))
+            call check(path%class == "path" .and. path%step == 2 .and. size(path%motions) == 1, &
+                "a motion path on the second click")
+            if (size(path%motions) == 1) call check(path%motions(1)%kind == "motion" .and. &
+                size(path%motions(1)%path, 2) == 18 .and. all(abs(path%motions(1)%path(:, 2) - [0.25, 0.0]) < 1e-6) &
+                .and. all(abs(path%motions(1)%path(:, 18) - [0.25, 0.2]) < 1e-6), &
+                "its line and its curve flattened into points")
+        end associate
         associate (fly => d%slides(1)%effects(1), fade => d%slides(1)%effects(2))
             call check(fly%class == "entr" .and. fly%preset == 2 .and. fly%subtype == 4 .and. fly%step == 1 .and. &
                 fly%start_ms == 0 .and. fly%shape == d%slides(1)%shapes(1), "the fly in on the first click")
