@@ -150,6 +150,7 @@ contains
         type(edit_place_t) :: a, b
         type(xml_patch_t), allocatable :: patches(:)
         integer :: part, j, j_lo, j_hi, n, p1, p2, start, lo, hi
+        integer, allocatable :: hit(:)
         a = normal(d, from)
         b = normal(d, to)
         if (later(a, b)) then
@@ -174,7 +175,7 @@ contains
                 return
             end if
         end if
-        allocate (patches(0))
+        allocate (patches(0), hit(0))
         ! runs from the first place to the end of its paragraph, or to the
         ! second place, and from the start of the last paragraph to it
         do n = 1, 2
@@ -206,6 +207,7 @@ contains
                     if (j == b%run .and. b%offset == 0) cycle
                     call push(patches, x%nodes(r%t_first)%open_lo, x%nodes(r%t_last)%close_hi, "")
                 end if
+                hit = [hit, r%node]
             end do
         end do
         if (a%para /= b%para) then
@@ -220,11 +222,9 @@ contains
             end if
         end if
         if (size(patches) == 0) return
-        if (a%run > 0) then
-            call apply(d, part, patches, st, node=d%runs(a%run)%node)
-        else
-            call apply(d, part, patches, st, node=p1)
-        end if
+        ! the runs that lose text name the controls whose data changes; the
+        ! first place may lie just before a control, outside it
+        call apply(d, part, patches, st, node=p1, more=hit)
     end subroutine docx_delete
 
     subroutine docx_split(d, at, st, author)
@@ -2063,25 +2063,39 @@ contains
         call move_alloc(grown, list)
     end subroutine push_patch
 
-    subroutine apply(d, part, patches, st, node)
+    subroutine apply(d, part, patches, st, node, more)
         !! The patches applied to a part and the document read again; with
-        !! `node`, the element whose text changed, a data binding of its
-        !! content control gets the new text.
+        !! `node` (and `more`), the elements whose text changed, the data
+        !! binding of each content control around them gets its new text.
         type(docx_t), intent(inout) :: d
         integer, intent(in) :: part
         type(xml_patch_t), intent(in) :: patches(:)
         type(status_t), intent(out) :: st
-        integer, intent(in), optional :: node
-        type(binding_t) :: b
+        integer, intent(in), optional :: node, more(:)
+        type(binding_t), allocatable :: bs(:)
         type(xml_patch_t), allocatable :: all(:)
+        integer, allocatable :: nodes(:), sdts(:)
+        integer :: k, sdt
+        logical :: bound, plain, multi
         all = patches
-        if (present(node)) then
-            call binding_of(d, part, node, b)
-            call end_placeholder(d, part, node, all)
-        end if
+        allocate (nodes(0), sdts(0), bs(0))
+        if (present(node)) nodes = [nodes, node]
+        if (present(more)) nodes = [nodes, more]
+        do k = 1, size(nodes)
+            if (nodes(k) <= 0) cycle
+            call control_of(d, part, nodes(k), sdt, bound, plain, multi)
+            if (sdt == 0 .or. any(sdts == sdt)) cycle
+            sdts = [sdts, sdt]
+            bs = [bs, binding_t()]
+            call binding_of(d, part, nodes(k), bs(size(bs)))
+            call end_placeholder(d, part, nodes(k), all)
+        end do
         call package_replace(d%pkg, d%parts(part)%name, xml_serialize(d%parts(part)%xml, all))
         call docx_reload(d, st)
-        if (st%ok() .and. b%nth > 0) call store_binding(d, b)
+        if (.not. st%ok()) return
+        do k = 1, size(bs)
+            if (bs(k)%nth > 0) call store_binding(d, bs(k))
+        end do
     end subroutine apply
 
     subroutine end_placeholder(d, part, node, patches)
