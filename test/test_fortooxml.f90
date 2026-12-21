@@ -36,6 +36,7 @@ program test_fortooxml
     call check_tables_pictures()
     call check_binding()
     call check_placeholder()
+    call check_binding_edge()
     call check_vml_and_breaks()
     call check_toc_links()
     call check_nary_limits()
@@ -1503,6 +1504,46 @@ contains
         call check(st%ok() .and. index(xml, '<w:rStyle w:val="Strong"/>') > 0, &
             "a control without placeholder keeps its run style")
     end subroutine check_placeholder
+
+    subroutine check_binding_edge()
+        !! A deletion that starts at the end of the text before a bound
+        !! control, at the control's edge, still writes the control's new
+        !! text to its data.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSW = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        character(*), parameter :: CORE = 'http://schemas.openxmlformats.org/package/2006/metadata/core-properties'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(docx_t) :: d
+        type(status_t) :: st
+        character(len=:), allocatable :: core_xml
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' // &
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.' // &
+            'relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' // &
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.' // &
+            'openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/' // &
+            'relationships/officeDocument" Target="word/document.xml"/></Relationships>'))
+        call zip_add(z, "docProps/core.xml", str_to_bytes('<?xml version="1.0"?><cp:coreProperties ' // &
+            'xmlns:cp="' // CORE // '"><cp:category>Ann</cp:category></cp:coreProperties>'))
+        call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // NSW // &
+            '><w:body><w:p><w:r><w:t xml:space="preserve">Name: </w:t></w:r><w:sdt><w:sdtPr><w:id w:val="1"/>' // &
+            '<w:dataBinding w:prefixMappings="xmlns:ns1=''' // CORE // '''" w:xpath="/ns1:coreProperties[1]/' // &
+            'ns1:category[1]" w:storeItemID="{6C3C8BC8-F283-45AE-878A-BAB7291924A1}"/><w:text/></w:sdtPr>' // &
+            '<w:sdtContent><w:r><w:t>Ann</w:t></w:r></w:sdtContent></w:sdt></w:p></w:body></w:document>'))
+        call zip_finish(z, bytes)
+        call docx_open(bytes, d, st)
+        call check(st%ok() .and. docx_para_text(d, 1) == "Name: Ann", "a bound control after text")
+        call docx_delete(d, edit_place_t(1, d%paras(1)%first_run, 6), edit_place_t(1, d%paras(1)%first_run + 1, 1), st)
+        call package_part(d%pkg, "docProps/core.xml", core_xml, st)
+        call check(docx_para_text(d, 1) == "Name: nn", "its first letter deleted")
+        call check(index(core_xml, "<cp:category>nn</cp:category>") > 0, &
+            "a deletion from the control's edge updates its data: " // core_xml)
+    end subroutine check_binding_edge
 
     subroutine check_vml_and_breaks()
         !! A paragraph mark deleted as a tracked change, a column break, and a
