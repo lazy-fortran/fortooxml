@@ -1735,7 +1735,55 @@ contains
                 content(data%nodes(at)%close_lo:)
         end if
         call package_replace(d%pkg, name, content)
+        call show_binding(d, b, sdt, text%str())
     end subroutine store_binding
+
+    subroutine show_binding(d, b, edited, value)
+        !! The other plain-text controls of the part bound to the same data
+        !! show its new value, as Word shows them when it opens the document:
+        !! the value in their first w:t, their other w:t emptied, and their
+        !! placeholder ended.
+        type(docx_t), intent(inout) :: d
+        type(binding_t), intent(in) :: b
+        integer, intent(in) :: edited
+        character(*), intent(in) :: value
+        type(xml_patch_t), allocatable :: patches(:)
+        type(xml_patch_t) :: p
+        type(status_t) :: st
+        integer :: e, c, t, db, pr
+        logical :: first
+        allocate (patches(0))
+        associate (x => d%parts(b%part)%xml)
+            do e = 1, x%n
+                if (e == edited .or. .not. is_bound(d, x, e)) cycle
+                pr = xml_child(x, e, d%w, "sdtPr")
+                if (xml_child(x, pr, d%w, "text") == 0) cycle
+                db = xml_child(x, pr, d%w, "dataBinding")
+                if (upper(xml_attr(x, db, "storeItemID")) /= upper(b%store) .or. &
+                    xml_attr(x, db, "xpath") /= b%xpath) cycle
+                c = xml_child(x, e, d%w, "sdtContent")
+                if (c == 0) cycle
+                first = .true.
+                do t = c + 1, x%n
+                    if (x%nodes(t)%open_lo > x%nodes(c)%close_hi) exit
+                    if (x%nodes(t)%kind /= XML_ELEMENT .or. x%nodes(t)%ns /= d%w) cycle
+                    if (xml_local(x, t) /= "t") cycle
+                    if (first) then
+                        call set(p, x%nodes(t)%open_lo, x%nodes(t)%close_hi, "<" // xml_name(x, t) // &
+                            ' xml:space="preserve">' // xml_escape(value) // "</" // xml_name(x, t) // ">")
+                        first = .false.
+                    else
+                        call set(p, x%nodes(t)%open_lo, x%nodes(t)%close_hi, "")
+                    end if
+                    call push_patch(patches, p)
+                end do
+                if (.not. first) call end_placeholder(d, b%part, c, patches)
+            end do
+            if (size(patches) == 0) return
+            call package_replace(d%pkg, d%parts(b%part)%name, xml_serialize(x, patches))
+        end associate
+        call docx_reload(d, st)
+    end subroutine show_binding
 
     function data_part(d, store) result(name)
         !! The part with data store `store`: the core and extended document
