@@ -37,6 +37,7 @@ program test_fortooxml
     call check_binding()
     call check_placeholder()
     call check_binding_edge()
+    call check_bound_copies()
     call check_vml_and_breaks()
     call check_toc_links()
     call check_nary_limits()
@@ -1544,6 +1545,52 @@ contains
         call check(index(core_xml, "<cp:category>nn</cp:category>") > 0, &
             "a deletion from the control's edge updates its data: " // core_xml)
     end subroutine check_binding_edge
+
+    subroutine check_bound_copies()
+        !! Two controls bound to the same data, the second showing its
+        !! placeholder: text typed into the first shows in the second too, as
+        !! Word shows it when it opens the document.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSW = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        character(*), parameter :: CORE = 'http://schemas.openxmlformats.org/package/2006/metadata/core-properties'
+        character(*), parameter :: BIND = '<w:dataBinding w:prefixMappings="xmlns:ns1=''' // CORE // &
+            '''" w:xpath="/ns1:coreProperties[1]/ns1:category[1]" w:storeItemID=' // &
+            '"{6C3C8BC8-F283-45AE-878A-BAB7291924A1}"/>'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(docx_t) :: d
+        type(status_t) :: st
+        character(len=:), allocatable :: xml
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' // &
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.' // &
+            'relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' // &
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.' // &
+            'openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/' // &
+            'relationships/officeDocument" Target="word/document.xml"/></Relationships>'))
+        call zip_add(z, "docProps/core.xml", str_to_bytes('<?xml version="1.0"?><cp:coreProperties ' // &
+            'xmlns:cp="' // CORE // '"><cp:category></cp:category></cp:coreProperties>'))
+        call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // NSW // &
+            '><w:body><w:p><w:sdt><w:sdtPr><w:id w:val="1"/>' // BIND // '<w:text/></w:sdtPr>' // &
+            '<w:sdtContent><w:r><w:t>A</w:t></w:r></w:sdtContent></w:sdt></w:p>' // &
+            '<w:p><w:r><w:t xml:space="preserve">Again: </w:t></w:r><w:sdt><w:sdtPr><w:id w:val="2"/>' // &
+            '<w:showingPlcHdr/>' // BIND // '<w:text/></w:sdtPr><w:sdtContent><w:r><w:t>..</w:t></w:r>' // &
+            '<w:r><w:t>..</w:t></w:r></w:sdtContent></w:sdt></w:p></w:body></w:document>'))
+        call zip_finish(z, bytes)
+        call docx_open(bytes, d, st)
+        call check(st%ok() .and. docx_para_text(d, 2) == "Again: ....", "two controls bound to the same data")
+        call docx_insert(d, edit_place_t(1, d%paras(1)%first_run, 1), "nn", st)
+        call package_part(d%pkg, "word/document.xml", xml, st)
+        call check(st%ok() .and. docx_para_text(d, 1) == "Ann", "text typed into the first")
+        call check(docx_para_text(d, 2) == "Again: Ann", "shows in the second: " // docx_para_text(d, 2))
+        call check(index(xml, "showingPlcHdr") == 0, "which no longer shows its placeholder")
+        call package_part(d%pkg, "docProps/core.xml", xml, st)
+        call check(index(xml, "<cp:category>Ann</cp:category>") > 0, "and the data holds it")
+    end subroutine check_bound_copies
 
     subroutine check_vml_and_breaks()
         !! A paragraph mark deleted as a tracked change, a column break, and a
