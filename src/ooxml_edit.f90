@@ -2073,10 +2073,54 @@ contains
         type(status_t), intent(out) :: st
         integer, intent(in), optional :: node
         type(binding_t) :: b
-        if (present(node)) call binding_of(d, part, node, b)
-        call package_replace(d%pkg, d%parts(part)%name, xml_serialize(d%parts(part)%xml, patches))
+        type(xml_patch_t), allocatable :: all(:)
+        all = patches
+        if (present(node)) then
+            call binding_of(d, part, node, b)
+            call end_placeholder(d, part, node, all)
+        end if
+        call package_replace(d%pkg, d%parts(part)%name, xml_serialize(d%parts(part)%xml, all))
         call docx_reload(d, st)
         if (st%ok() .and. b%nth > 0) call store_binding(d, b)
     end subroutine apply
+
+    subroutine end_placeholder(d, part, node, patches)
+        !! Text edited in a content control that shows its placeholder
+        !! (w:showingPlcHdr) is the control's content from then on, as when
+        !! typing in Word: the mark goes, and so does the placeholder style
+        !! (the style named Placeholder Text) of its runs; else Word would
+        !! still show the placeholder or grey the text.
+        type(docx_t), intent(in) :: d
+        integer, intent(in) :: part, node
+        type(xml_patch_t), allocatable, intent(inout) :: patches(:)
+        type(xml_patch_t) :: cut
+        integer :: sdt, pr, mark, content, e, k
+        logical :: bound, plain, multi
+        character(len=:), allocatable :: style
+        call control_of(d, part, node, sdt, bound, plain, multi)
+        if (sdt == 0) return
+        associate (x => d%parts(part)%xml)
+            pr = xml_child(x, sdt, d%w, "sdtPr")
+            if (pr == 0) return
+            mark = xml_child(x, pr, d%w, "showingPlcHdr")
+            if (mark == 0) return
+            call set(cut, x%nodes(mark)%open_lo, x%nodes(mark)%close_hi, "")
+            call push_patch(patches, cut)
+            style = ""
+            do k = 1, size(d%styles)
+                if (upper(trim(d%styles(k)%name)) == "PLACEHOLDER TEXT") style = trim(d%styles(k)%id)
+            end do
+            content = xml_child(x, sdt, d%w, "sdtContent")
+            if (len(style) == 0 .or. content == 0) return
+            do e = content + 1, x%n
+                if (x%nodes(e)%open_lo > x%nodes(content)%close_hi) exit
+                if (x%nodes(e)%kind /= XML_ELEMENT .or. x%nodes(e)%ns /= d%w) cycle
+                if (xml_local(x, e) /= "rStyle") cycle
+                if (xml_attr(x, e, "val") /= style) cycle
+                call set(cut, x%nodes(e)%open_lo, x%nodes(e)%close_hi, "")
+                call push_patch(patches, cut)
+            end do
+        end associate
+    end subroutine end_placeholder
 
 end module ooxml_edit

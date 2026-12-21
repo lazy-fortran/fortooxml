@@ -35,6 +35,7 @@ program test_fortooxml
     call check_track()
     call check_tables_pictures()
     call check_binding()
+    call check_placeholder()
     call check_vml_and_breaks()
     call check_toc_links()
     call check_nary_limits()
@@ -1450,6 +1451,58 @@ contains
         call package_part(d%pkg, "docProps/core.xml", core_xml, st)
         call check(index(core_xml, "<dc:title>Old title</dc:title>") > 0, "text outside the control leaves the data")
     end subroutine check_binding
+
+    subroutine check_placeholder()
+        !! A content control showing its placeholder in the style named
+        !! Placeholder Text: text typed into it ends the placeholder, so Word
+        !! shows the text instead of the placeholder and in the run's own
+        !! formatting; a control without placeholder keeps its run styles.
+        use fortstd, only: str_to_bytes
+        use fortzip, only: zip_writer_t, zip_add, zip_finish
+        character(*), parameter :: NSW = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        character(*), parameter :: RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        type(zip_writer_t) :: z
+        integer(int8), allocatable :: bytes(:)
+        type(docx_t) :: d
+        type(status_t) :: st
+        character(len=:), allocatable :: xml
+        call zip_add(z, "[Content_Types].xml", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' // &
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.' // &
+            'relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' // &
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.' // &
+            'openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'))
+        call zip_add(z, "_rels/.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '<Relationship Id="rId1" Type="' // RELS // 'officeDocument" Target="word/document.xml"/>' // &
+            '</Relationships>'))
+        call zip_add(z, "word/_rels/document.xml.rels", str_to_bytes('<?xml version="1.0"?>' // &
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' // &
+            '<Relationship Id="rId1" Type="' // RELS // 'styles" Target="styles.xml"/></Relationships>'))
+        call zip_add(z, "word/styles.xml", str_to_bytes('<?xml version="1.0"?><w:styles ' // NSW // '>' // &
+            '<w:style w:type="character" w:styleId="Platzhaltertext"><w:name w:val="Placeholder Text"/>' // &
+            '<w:rPr><w:color w:val="808080"/></w:rPr></w:style>' // &
+            '<w:style w:type="character" w:styleId="Strong"><w:name w:val="Strong"/></w:style></w:styles>'))
+        call zip_add(z, "word/document.xml", str_to_bytes('<?xml version="1.0"?><w:document ' // NSW // &
+            '><w:body><w:p><w:r><w:t xml:space="preserve">Name: </w:t></w:r><w:sdt><w:sdtPr><w:id w:val="1"/>' // &
+            '<w:showingPlcHdr/><w:text/></w:sdtPr><w:sdtContent><w:r><w:rPr><w:rStyle w:val="Platzhaltertext"/>' // &
+            '</w:rPr><w:t>....</w:t></w:r></w:sdtContent></w:sdt></w:p>' // &
+            '<w:p><w:sdt><w:sdtPr><w:id w:val="2"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:rPr>' // &
+            '<w:rStyle w:val="Strong"/></w:rPr><w:t>Kept</w:t></w:r></w:sdtContent></w:sdt></w:p>' // &
+            '</w:body></w:document>'))
+        call zip_finish(z, bytes)
+        call docx_open(bytes, d, st)
+        call check(st%ok() .and. docx_para_text(d, 1) == "Name: ....", "a control showing its placeholder")
+        call docx_insert(d, edit_place_t(1, d%paras(1)%first_run + 1, 1), "Ann", st)
+        call package_part(d%pkg, "word/document.xml", xml, st)
+        call check(st%ok() .and. docx_para_text(d, 1) == "Name: .Ann...", "text typed into the placeholder")
+        call check(index(xml, "showingPlcHdr") == 0, "typing ends the placeholder")
+        call check(index(xml, '"Platzhaltertext"') == 0, "the text loses the placeholder style")
+        call docx_insert(d, edit_place_t(2, d%paras(2)%first_run, 4), "!", st)
+        call package_part(d%pkg, "word/document.xml", xml, st)
+        call check(st%ok() .and. index(xml, '<w:rStyle w:val="Strong"/>') > 0, &
+            "a control without placeholder keeps its run style")
+    end subroutine check_placeholder
 
     subroutine check_vml_and_breaks()
         !! A paragraph mark deleted as a tracked change, a column break, and a
